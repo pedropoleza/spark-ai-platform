@@ -1,3 +1,4 @@
+import { ehReleituraAntiga } from "@/lib/ghl/releitura-webhook";
 import { NextRequest, NextResponse } from "next/server";
 import { waitUntil } from "@vercel/functions";
 
@@ -241,6 +242,14 @@ export async function POST(request: NextRequest) {
     if (!isRealMessage(messageType, direction)) {
       console.log(`[Webhook] Skipped: not_a_real_message (type=${messageType})`);
       return NextResponse.json({ received: true, skipped: "not_a_real_message" });
+    }
+
+    // ===== FILTRO: releitura de mensagem antiga (H131, Diego 20/11) =====
+    // Abrir a conversa no Spark Leads reenvia o inbound antigo com status "read".
+    // Não é mensagem nova: a IA respondia dias depois (ver releitura-webhook.ts).
+    if (direction === "inbound" && ehReleituraAntiga(body as Record<string, unknown>)) {
+      console.log(`[Webhook] Skipped: stale_read_replay (contact=${contactId}, dateAdded=${String(body.dateAdded)})`);
+      return NextResponse.json({ received: true, skipped: "stale_read_replay" });
     }
 
     // ===== AUDIO: Extrair URL se for mensagem de voz =====

@@ -163,6 +163,8 @@ const personalitySchema = z.object({
   persona_description: z.string().max(2000),
   // H119: teto de bolhas por agente (sem campo no painel; o Salvar preserva).
   max_bubbles: z.number().int().min(1).max(5).optional(),
+  // H134: data mês/dia para lead nos EUA (sem campo no painel; o Salvar preserva).
+  date_format: z.enum(["br", "us"]).optional(),
 });
 
 /**
