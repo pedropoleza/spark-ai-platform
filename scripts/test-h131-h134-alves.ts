@@ -148,6 +148,14 @@ console.log("\nH134 · #492 mês/dia e 'hoje' (sexta 06/11, 09:48 ET)");
   ok("dia da semana que não bate com a data não vira 'hoje'", r6.messages[0] === "Tem quinta, 11/06, às 2 da tarde.", r6.messages[0]);
   const r7 = paraDataAmericana(["Sexta, 6 de novembro, às 11 da noite no seu horário (2 AM ET)."], "America/Los_Angeles", new Date("2026-11-07T05:30:00Z"));
   ok("'hoje' no relógio do lead (Califórnia, 21h30 de sexta)", r7.messages[0].startsWith("Hoje, 11/06"), r7.messages[0]);
+  // Laboratório 30/11 (pós-deploy): o modelo escreve "hoje, segunda, 30 de novembro".
+  const SEG = new Date("2026-11-30T16:00:00Z");
+  const r8 = paraDataAmericana(["Tem sim! O especialista pode te receber hoje, segunda, 30 de novembro, às 3 da tarde ou amanhã, terça, 1º de dezembro, às 2 da tarde (ET)."], ET, SEG);
+  ok("'hoje, segunda, 30 de novembro' → 'hoje, 11/30' (sem 'hoje, hoje')", r8.messages[0] === "Tem sim! O especialista pode te receber hoje, 11/30, às 3 da tarde ou amanhã, 12/01, às 2 da tarde (ET).", r8.messages[0]);
+  const r9 = paraDataAmericana(["Faz sentido.\n\nsegunda, 30 de novembro, ainda tem às 3 da tarde. Qual fica melhor?"], ET, SEG);
+  ok("começo de linha: 'Hoje, 11/30'", r9.messages[0] === "Faz sentido.\n\nHoje, 11/30, ainda tem às 3 da tarde. Qual fica melhor?", r9.messages[0]);
+  const r10 = paraDataAmericana(["Então ainda dá para hoje (segunda, 30 de novembro)."], ET, SEG);
+  ok("'hoje (segunda, 30 de novembro)' → 'hoje (11/30)'", r10.messages[0] === "Então ainda dá para hoje (11/30).", r10.messages[0]);
   ok("aplicar 2 vezes não troca de novo", paraDataAmericana(r.messages, ET, AGORA).trocas.length === 0);
   ok("formato padrão é br; 'us' só com personality.date_format", formatoDataDoAgente({}) === "br" && formatoDataDoAgente({ date_format: "us" }) === "us");
   // O Salvar do painel não pode apagar o campo (lição do H119/H124).

@@ -74,7 +74,13 @@ export function paraDataAmericana(bolhas: readonly string[], tz: string, agora: 
   const hoje = ymdNoFuso(agora, tz);
   const trocas: string[] = [];
   const messages = bolhas.map((b) =>
-    b.replace(RE_DATA_EXTENSO, (inteiro, dia, sep, prefDia, dd, mes) => {
+    b.replace(RE_DATA_EXTENSO, (inteiro, dia, sep, prefDia, dd, mes, offset: number, texto: string) => {
+      const antes = texto.slice(Math.max(0, offset - 16), offset);
+      // O modelo já disse "hoje"/"amanhã" logo antes ("hoje, segunda, 30 de novembro"):
+      // não repete (saía "hoje, hoje, 11/30"), fica só a data.
+      const jaRelativo = /(?:^|[^\p{L}])(hoje|amanh[ãa])\s*[,(]?\s*$/iu.test(antes);
+      // Começo de frase ou de linha: "Hoje" com maiúscula.
+      const inicioDeFrase = /(?:^|[.!?]\s+|\n\s*)$/u.test(texto.slice(0, offset));
       const d = parseInt(dd, 10);
       const m = numeroDoMes(mes);
       if (!m || !(d >= 1 && d <= 31)) return inteiro;
@@ -84,9 +90,11 @@ export function paraDataAmericana(bolhas: readonly string[], tz: string, agora: 
       const wdOk =
         !!dia && data !== null && parseWeekdayPt(dia) === new Date(Date.UTC(data.y, data.m - 1, data.d)).getUTCDay();
       let novo: string;
-      if ((n === 0 || n === 1) && wdOk) {
+      if ((n === 0 || n === 1) && wdOk && jaRelativo) {
+        novo = us;
+      } else if ((n === 0 || n === 1) && wdOk) {
         const rel = n === 0 ? "hoje" : "amanhã";
-        const relCap = /^[A-ZÀ-Ú]/.test(dia) ? rel[0].toUpperCase() + rel.slice(1) : rel;
+        const relCap = /^[A-ZÀ-Ú]/.test(dia) || inicioDeFrase ? rel[0].toUpperCase() + rel.slice(1) : rel;
         novo = `${relCap}${sep || ", "}${us}`;
       } else {
         novo = `${dia ?? ""}${sep ?? ""}${prefDia ?? ""}${us}`;

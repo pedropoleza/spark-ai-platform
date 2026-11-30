@@ -1292,4 +1292,6 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
   runtime avisa o modelo que o histórico mostra mês/dia. Auditoria: `date_format_us`.
 - **Prompt (#548):** o exemplo do FUSO DO LEAD usa a diferença real do lead (o fixo ensinava 1 h), e sem FUSO DO
   LEAD a regra diz para não escrever "no seu horário" nem converter pelo DDD.
+- **Laboratório pós-deploy (30/11):** o modelo escreve "hoje, segunda, 30 de novembro" e saía "hoje, hoje,
+  11/30". Quando "hoje"/"amanhã" já vem logo antes, fica só a data; no começo de frase ou de linha, "Hoje".
 - **Testes:** `test-h131-h134-alves` (inclui o Salvar do painel preservando o campo).
