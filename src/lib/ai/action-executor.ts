@@ -6,6 +6,7 @@ import { healMissingMeetingLocation } from "@/lib/queue/meeting-location";
 import { sanitizeOutbound, resolveForbiddenTerms } from "@/lib/ai/outbound-sanitizer";
 import { normalizePhone, resolveLocationDefaultCountry } from "@/lib/account-assistant/identity";
 import { splitLeadOutbound } from "@/lib/ai/message-splitter";
+import { paraDataAmericana } from "@/lib/queue/data-americana";
 import {
   addTagsToContact,
   removeTagsFromContact,
@@ -142,6 +143,8 @@ interface ExecutionContext {
   fusoLead?: string;
   /** H119: teto de bolhas do agente (`personality.max_bubbles`). */
   maxBolhas?: number | null;
+  /** H134: "us" = data mês/dia e "hoje"/"amanhã" na saída (`personality.date_format`). */
+  formatoData?: "br" | "us";
   /**
    * Caso Alves Cury 2026-08-31: nome da persona (title default do appointment
    * "Zoom - <agente> - <lead>") e nome do lead, quando o caller souber.
@@ -413,6 +416,17 @@ export async function executeActions(
         booked_start: bookedStartIso,
         notes: recap.notes.slice(0, 4),
       });
+    }
+  }
+
+  // H134 (Alves Cury, chamado #492): lead nos EUA lê mês/dia. É a ÚLTIMA troca
+  // antes de enviar (depois da data por extenso do H127 e do recap), então o que
+  // fica no log (anti-eco) é exatamente o que sai.
+  if (ctx.formatoData === "us" && messages.length > 0) {
+    const us = paraDataAmericana(messages, ctx.fusoLead || ctx.timezone || "America/New_York");
+    if (us.trocas.length > 0) {
+      messages = us.messages;
+      await logExecution(supabase, ctx, "date_format_us", { trocas: us.trocas.slice(0, 6) });
     }
   }
 

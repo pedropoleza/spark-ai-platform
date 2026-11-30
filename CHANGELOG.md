@@ -4,6 +4,20 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-11-30] Alves Cury: relatos de 19 e 20/11 e data mês/dia (#492)
+
+### Fixed
+- **Releitura de mensagem antiga disparava a IA** (H131, Diego): abrir a conversa reenvia o inbound antigo com
+  `status: "read"`; com mais de 2 min de idade ele não entra mais na fila.
+- **A IA entrava no meio da conversa da equipe** (H132, Maicon): onde a IA nunca falou, 2 respostas da equipe
+  a mensagens do lead em 24 h contam como humano assumindo (F52 e pílula).
+- **Follow-up antes do horário que o lead disse** (H133, Vivi): "saio às 9 da noite" empurra a sequência para
+  depois disso.
+
+### Added
+- **`personality.date_format = "us"`** (H134, #492): mês/dia e "hoje"/"amanhã" na saída, por agente. Ligado na
+  Bruna e no Bruno da Alves Cury.
+
 ## [2026-11-25] Guardas de agenda (Alves Cury, chamados 492, 527 e 548)
 
 ### Fixed

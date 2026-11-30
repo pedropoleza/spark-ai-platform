@@ -185,6 +185,7 @@ export interface AgentPersonality {
   language: string;                // Idioma principal (pt-BR, en-US, es)
   persona_description: string;     // Descricao livre da personalidade
   max_bubbles?: number;            // H119: teto de bolhas por resposta (ex.: 2 na Alves Cury)
+  date_format?: "br" | "us";       // H134: "us" = mês/dia e "hoje"/"amanhã" na saída (Alves Cury)
 }
 
 export interface AgentConfig {

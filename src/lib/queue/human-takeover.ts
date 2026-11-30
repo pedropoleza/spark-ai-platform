@@ -210,6 +210,15 @@ export function classifyLastOutbound(args: {
    * abertura, então praticamente nenhum follow-up dela saía.
    */
   ourMediaAtIso?: string[];
+  /**
+   * H132 (Alves Cury, Maicon, 20/11/2026): a equipe está CONVERSANDO com o lead
+   * (respondeu mensagens dele pelo menos 2 vezes nas últimas 24 h) num contato
+   * onde a IA nunca falou. Sem isto a regra "IA nunca falou → não é humano"
+   * (Marcela Lana, boas-vindas automática) tratava a conversa da equipe pelo app
+   * do Instagram como automação, e a IA entrou no meio. Quem calcula é quem tem o
+   * histórico (`dialogoDaEquipe`).
+   */
+  dialogoDaEquipe?: boolean;
 }): { isHuman: boolean } {
   const { lastOutbound, aiTexts, sentIds, ourMediaAtIso } = args;
   const body = (lastOutbound.body || "").trim();
@@ -242,7 +251,9 @@ export function classifyLastOutbound(args: {
   } else if (sentByGhlUser) {
     isHuman = true; // user GHL mandou manual (sinal forte de humano)
   } else if (aiTexts.length === 0) {
-    isHuman = false; // IA nunca falou → ad/automação de entrada, não pausa (Marcela Lana)
+    // IA nunca falou → ad/automação de entrada, não pausa (Marcela Lana). Exceto
+    // quando a equipe já está numa conversa de vai e volta com o lead (H132).
+    isHuman = !!args.dialogoDaEquipe;
   } else if (!body) {
     isHuman = true; // mídia/áudio depois da IA já ativa = outro atende
   } else {
@@ -412,6 +423,48 @@ export function contatoDaEquipe<T extends MensagemDoHistoricoGhl>(
   return null;
 }
 
+/** Janela em que o vai e volta da equipe com o lead conta como conversa (H132). */
+export const JANELA_DIALOGO_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * H132: a equipe respondeu o lead pelo menos 2 vezes nas últimas 24 h (cada
+ * resposta = saída de chat, que não é automação, espelho nem envio nosso, logo
+ * depois de uma entrada do lead). A boas-vindas automática do anúncio responde
+ * 1 vez à 1ª mensagem; conversa de verdade tem vai e volta.
+ */
+export function dialogoDaEquipe<T extends MensagemDoHistoricoGhl>(
+  mensagens: T[],
+  ia: { textos: string[]; ids: string[] },
+  agoraMs: number = Date.now(),
+): boolean {
+  const ordenadas = [...mensagens]
+    .filter((m) => isChatMessageType(m.messageType))
+    .filter((m) => {
+      const t = Date.parse(String(m.dateAdded));
+      return !Number.isNaN(t) && agoraMs - t <= JANELA_DIALOGO_MS;
+    })
+    .sort((a, b) => Date.parse(String(a.dateAdded)) - Date.parse(String(b.dateAdded)));
+  let respostas = 0;
+  let leadFalou = false;
+  for (const m of ordenadas) {
+    if (m.direction === "inbound") {
+      leadFalou = true;
+      continue;
+    }
+    if (m.direction !== "outbound") continue;
+    if (ehSaidaAutomatica(m) || ehEspelhoDeEnvio(m, mensagens)) continue;
+    if (m.id && ia.ids.includes(String(m.id))) continue;
+    const body = (m.body || "").trim();
+    if (body && isAiEcho(body, ia.textos)) continue;
+    if (leadFalou) {
+      respostas++;
+      leadFalou = false;
+      if (respostas >= 2) return true;
+    }
+  }
+  return false;
+}
+
 /** MC-7 (caso Geralda, 2026-07-28): humano com mais de 72h não pausa no F52. */
 export const HUMANO_VELHO_MS = 72 * 60 * 60 * 1000;
 
@@ -463,7 +516,12 @@ export function decidirPausaPeloHistorico(args: {
   if (!autoPause) return segue;
   const saida = saidaQueDecide(mensagens);
   if (!saida) return segue;
-  const { isHuman } = classifyLastOutbound({ lastOutbound: saida, aiTexts: textos, sentIds: ids });
+  const { isHuman } = classifyLastOutbound({
+    lastOutbound: saida,
+    aiTexts: textos,
+    sentIds: ids,
+    dialogoDaEquipe: textos.length === 0 && dialogoDaEquipe(mensagens, { textos, ids }, agoraMs),
+  });
   if (!isHuman) return segue;
   const ultimoEnvioEmMs = enviosDaIa[0]?.created_at ? Date.parse(String(enviosDaIa[0].created_at)) : 0;
   const eco = pareceEcoDoEnvio({

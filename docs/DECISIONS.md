@@ -1236,3 +1236,53 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
 - **Medido:** de 04 a 25/11, 17 mensagens com as duas horas, 5 com a conta errada (Utah 2, Havaí 1, Connecticut
   2). Todas corrigidas; as certas não mudam.
 - **Testes:** `test-h130-conversao-fuso` 71/71.
+
+## H131 (2026-11-30): releitura de mensagem antiga não dispara a IA (Alves Cury, Diego)
+
+- **O caso (20/11 10:51 ET).** A Taciana abriu a conversa do Diego para ligar. O CRM reenviou o InboundMessage
+  do formulário de 15/11 com `status: "read"`, e a Bruna respondeu 5 dias depois, no meio da ligação. O dono:
+  "o robô tava desligado; fui ligar pro cliente e o robô disparou as msgs".
+- **Medido** em `inbound_webhook_samples` (16 a 27/11, frota): 965 reenvios "read", 609 com mais de 10 min (até
+  911 h). Todo "delivered" chegou com menos de 2 min. O dedup por `ghl_message_id` só segura se a original já
+  entrou na fila; no Diego não tinha entrado (a IA não atendia o contato em 15/11).
+- **O conserto** (`releitura-webhook.ts`): inbound "read" com mais de 2 min entre `dateAdded` e o webhook não
+  entra na fila (`stale_read_replay`). Entrega atrasada de verdade chega "delivered" e segue.
+- **Testes:** `test-h131-h134-alves`.
+
+## H132 (2026-11-30): a equipe conversando com o lead conta como humano mesmo onde a IA nunca falou (Alves Cury, Maicon)
+
+- **O caso (20/11, 09:28 a 09:35 ET).** A equipe conversava com o Maicon pelo app do Instagram (saídas "app"
+  sem user). Ele mandou a data de nascimento e a Bruna entrou no meio oferecendo Zoom. A regra "IA nunca falou
+  → saída sem user é automação" (Marcela Lana, boas-vindas do anúncio) leu a equipe como automação.
+- **O conserto** (`dialogoDaEquipe`): com a IA sem ter falado, 2 ou mais respostas a mensagens do lead nas
+  últimas 24 h (saída de chat que não é automação, espelho nem envio nosso, logo depois de uma entrada) é a
+  equipe conduzindo: o F52 pausa. A boas-vindas do anúncio (1 resposta, mesmo em várias bolhas) segue sem pausar.
+  Paridade na pílula (`contact-controls`).
+- **Nota do mesmo dia:** no Maicon e no Diego, a pílula estava em "Vendas" (Bruna) desde 16/11, escolhida à
+  mão; o "Desligado" não tinha sido marcado. O ícone vermelho que o dono viu às 09h36 era o "humano conduzindo"
+  da pílula, depois da resposta da IA.
+- **Testes:** `test-h131-h134-alves`, `test-human-takeover`, `test-equipe-assumiu`.
+
+## H133 (2026-11-30): o follow-up espera o horário que o lead disse que fica livre (Alves Cury, Vivi)
+
+- **O caso (19/11 10:19 ET).** "Eu saio daqui umas 9 da noite". O Bruno respondeu "quando você sair, assiste o
+  vídeo", e o toque de 2 h saiu às 12h19 perguntando "assistiu o vídeo?"; o de 24 h repetiu o convite.
+- **O conserto** (`horario-do-lead.ts` + `scheduleFollowUps({ naoAntesDe })`): hora dita com pista de
+  disponibilidade ("saio", "chego", "depois das", "só consigo", "assisto", "vejo") ou "à noite" (19h), hoje, no
+  fuso do lead e ainda no futuro, empurra a sequência inteira para o 1º toque sair 1 h depois. A janela noturna
+  (H123) leva para a manhã seguinte, quando a pergunta "conseguiu assistir?" já faz sentido.
+- **Testes:** `test-h131-h134-alves`.
+
+## H134 (2026-11-30): data mês/dia e "hoje"/"amanhã" por agente (Alves Cury, chamado #492)
+
+- **O pedido (06/11).** "Colocar hoje às 2pm" no lugar de "sexta 06/11", e "coloca o mês primeiro e o dia
+  depois, porque aqui é ao contrário". O H127 escreve a data por extenso para a frota; o Pedro pediu o formato
+  dos EUA para a Alves Cury (respostas 1 e 2 do PR #38).
+- **O conserto** (`data-americana.ts`, opt-in `personality.date_format = "us"`, no zod e no `makeSeed`, sem
+  migração): o extenso vira mês/dia ("sexta, 11/06") e a data de hoje e de amanhã vira "hoje, 11/06" e
+  "amanhã, 11/07", calculadas no fuso do lead e só quando o dia da semana dito bate. É a última troca antes de
+  enviar (turno, follow-up, laboratório e prévia de follow-up), então o log do envio é o texto que saiu. O
+  runtime avisa o modelo que o histórico mostra mês/dia. Auditoria: `date_format_us`.
+- **Prompt (#548):** o exemplo do FUSO DO LEAD usa a diferença real do lead (o fixo ensinava 1 h), e sem FUSO DO
+  LEAD a regra diz para não escrever "no seu horário" nem converter pelo DDD.
+- **Testes:** `test-h131-h134-alves` (inclui o Salvar do painel preservando o campo).

@@ -28,6 +28,7 @@ import { executeReactionRules } from "@/lib/ai/reaction-engine";
 import type { FollowUpConfig, AutomationRule } from "@/types/agent";
 import { ajustarParaJanela } from "@/lib/queue/janela-de-envio";
 import { fusoDoEstado } from "@/lib/queue/lead-timezone";
+import { formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
 // Caso Alves Cury 2026-08-31: guardas determinísticas do follow-up (pergunta
 // repetida + rótulo de dia relativo). Regra em prompt não segurou — ver
 // _planning/alves-cury-feedbacks-2026-08/RELATORIO-CHURN-2026-08-31.md.
@@ -183,6 +184,12 @@ export async function scheduleFollowUps(params: {
   contactId: string;
   conversationId: string;
   followUpConfig: FollowUpConfig;
+  /**
+   * H133: o lead disse que só fica livre a partir deste instante ("saio às 9 da
+   * noite"). A sequência inteira é empurrada para o 1º toque sair 1 h depois
+   * disso (e a janela noturna leva para a manhã seguinte).
+   */
+  naoAntesDe?: Date | null;
 }): Promise<void> {
   const { agentId, locationId, contactId, conversationId, followUpConfig } = params;
 
@@ -256,7 +263,18 @@ export async function scheduleFollowUps(params: {
     } catch {
       /* sem o estado, a janela segue no fuso da conta */
     }
-    const emJanela = (d: Date) => ajustarParaJanela(d, tzJanela).toISOString();
+    // H133: deslocamento da sequência quando o lead disse a hora em que fica livre.
+    let deslocamentoMs = 0;
+    const primeiroDelayMin =
+      followUpConfig.mode === "manual"
+        ? followUpConfig.manual_steps[0]?.delay_minutes ?? null
+        : Math.max(followUpConfig.min_delay_minutes || 60, FIRST_TOUCH_FLOOR_MIN);
+    if (params.naoAntesDe && primeiroDelayMin !== null) {
+      const alvo = params.naoAntesDe.getTime() + 60 * 60_000;
+      const primeiro = Date.now() + primeiroDelayMin * 60_000;
+      if (primeiro < alvo) deslocamentoMs = alvo - primeiro;
+    }
+    const emJanela = (d: Date) => ajustarParaJanela(new Date(d.getTime() + deslocamentoMs), tzJanela).toISOString();
 
     // Monta a sequência nova e insere em LOTE (era N inserts separados).
     const rows: Array<Record<string, unknown>> = [];
@@ -1236,6 +1254,10 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
             // horas atrás e o rótulo relativo envelhece mal.
             const dg = aplicarGuardaDeDataLead([finalMsg], (location.timezone as string) || "America/New_York");
             if (dg.changed) finalMsg = dg.messages[0];
+            // H134: data mês/dia para o agente com lead nos EUA (última troca antes de enviar).
+            if (formatoDataDoAgente((config as { personality?: unknown }).personality) === "us") {
+              finalMsg = paraDataAmericana([finalMsg], (location.timezone as string) || "America/New_York").messages[0] || finalMsg;
+            }
             if (dg.notes.length > 0) console.log(`[FollowUp] day-guard: ${dg.notes.join(" · ")}`);
             // Condensa pro tamanho de follow-up (curto e certeiro) antes de enviar
             // (healthcheck 2026-07-23). No-op pra follow-up já curto (o normal).

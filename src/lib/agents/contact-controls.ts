@@ -12,6 +12,7 @@ import {
   extractAiSentIds,
   saidaQueDecide,
   contatoDaEquipe,
+  dialogoDaEquipe,
 } from "@/lib/queue/human-takeover";
 import { checkContactMatchesTargeting, normalizeTargeting } from "@/lib/queue/targeting";
 import type { TargetingRules } from "@/types/agent";
@@ -261,6 +262,8 @@ async function lastOutboundIsHuman(args: {
     aiTexts,
     // H56: paridade com o runtime — id do nosso envio nunca é "humano".
     sentIds,
+    // H132: paridade com o runtime (equipe conversando onde a IA nunca falou).
+    dialogoDaEquipe: aiTexts.length === 0 && dialogoDaEquipe(msgs, { textos: aiTexts, ids: sentIds }),
   });
   return { isHuman, at: lastOutbound.dateAdded };
 }

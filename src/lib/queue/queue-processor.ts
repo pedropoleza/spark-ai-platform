@@ -198,6 +198,8 @@ import { normalizePhone, resolveLocationDefaultCountry } from "@/lib/account-ass
 // F37 (Pedro 2026-05-29): Lead awareness + handoff inteligente.
 import { loadLeadHistory, invalidateLeadHistoryCache } from "@/lib/queue/lead-history";
 import { aplicarGuardasDeAgenda } from "@/lib/queue/agenda-guard";
+import { formatoDataDoAgente } from "@/lib/queue/data-americana";
+import { horarioLivreDoLead } from "@/lib/queue/horario-do-lead";
 import { agruparFalas } from "@/lib/queue/escolha-de-horario";
 import { agendaComAusencia, falasDaConversa, type AgendaComAusencia } from "@/lib/queue/ausencia-io";
 import { tirarLinkRepetido } from "@/lib/queue/link-repeat-guard";
@@ -2497,6 +2499,8 @@ async function processGroup(
     slotsEmpty: shouldFetchSlots && !slotsFetchFailed && !agendaTravada && availableSlots.trim() === "",
     // H112: agenda travada por etiqueta (o runtime avisa no lugar dos horários).
     agendaTravada,
+    // H134: data mês/dia + hoje/amanhã para o lead nos EUA (opt-in do agente).
+    formatoData: formatoDataDoAgente((config as { personality?: unknown }).personality),
     // H115: fuso do lead (lista anotada + seção FUSO DO LEAD no runtime).
     fusoLead,
     // H128: período em que o lead disse que está fora.
@@ -3131,6 +3135,8 @@ async function processGroup(
     fusoLead: fusoLead?.tz ?? undefined,
     // H119: teto de bolhas do agente.
     maxBolhas: (config as { personality?: { max_bubbles?: number | null } | null }).personality?.max_bubbles ?? null,
+    // H134: data no formato americano (a troca é a última coisa antes de enviar).
+    formatoData: formatoDataDoAgente((config as { personality?: unknown }).personality),
     // C8 (caso Alves Cury 2026-08-31): title default do appointment legível.
     agentLabel: ((config as { personality?: { name?: string } | null }).personality)?.name || undefined,
     leadName: contactName && contactName !== group.contactId ? contactName : undefined,
@@ -3329,12 +3335,18 @@ async function processGroup(
     finalStatus === "active" &&
     !silenceDecision.silent
   ) {
+    // H133 (Vivi, 19/11): "saio daqui umas 9 da noite" → nenhum toque antes disso.
+    const naoAntesDe = group.syntheticTrigger
+      ? null
+      : horarioLivreDoLead(separarTextoDoLead(group.aggregatedBody || "").proprio, new Date(), fusoLead?.tz || locationTz);
+    if (naoAntesDe) log("log", `H133 follow-up depois de ${naoAntesDe.toISOString()} (o lead disse quando fica livre)`);
     await scheduleFollowUps({
       agentId: agent.id,
       locationId: group.locationId,
       contactId: group.contactId,
       conversationId: group.conversationId,
       followUpConfig: config.follow_up_config,
+      naoAntesDe,
     });
   }
 

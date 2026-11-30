@@ -20,6 +20,7 @@ import { sanitizeOutbound, resolveForbiddenTerms } from "@/lib/ai/outbound-sanit
 import { condenseFollowUp } from "@/lib/ai/message-splitter";
 import { isRepeatedAsk } from "@/lib/queue/followup-repeat-guard";
 import { aplicarGuardaDeDataLead } from "@/lib/queue/lead-day-guard";
+import { formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
 import type { FollowUpConfig } from "@/types/agent";
 
 export const maxDuration = 60;
@@ -162,6 +163,10 @@ export async function POST(request: NextRequest) {
     texto = condenseFollowUp(san.messages.join("\n\n"));
     const dg = aplicarGuardaDeDataLead([texto], "America/New_York");
     texto = dg.messages[0] || texto;
+    // H134: paridade com o envio real.
+    if (formatoDataDoAgente((config as { personality?: unknown } | null)?.personality) === "us") {
+      texto = paraDataAmericana([texto], "America/New_York").messages[0] || texto;
+    }
 
     toques.push({ n: attempt, quando, texto });
     historia += `\nAGENTE: ${texto.substring(0, 300)}`;

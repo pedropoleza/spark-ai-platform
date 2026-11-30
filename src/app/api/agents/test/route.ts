@@ -26,6 +26,7 @@ import { lerTokenMarina } from "@/lib/marina-lab/auth";
 import { lerTokenAlves } from "@/lib/alves-lab/auth";
 import { slotWindowDays } from "@/lib/queue/slot-window";
 import { aplicarGuardaDeDataLead } from "@/lib/queue/lead-day-guard";
+import { formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
 import { turnRepeatVerdict, stripRepeatedAsks } from "@/lib/queue/followup-repeat-guard";
 import { loadLeadHistory, invalidateLeadHistoryCache } from "@/lib/queue/lead-history";
 import { getLeadHistoryConfig } from "@/types/agent";
@@ -515,6 +516,7 @@ export async function POST(request: NextRequest) {
     slotsUnavailable: slotsFetchFailed,
     agendaTravada: agendaTravadaTeste,
     fusoLead: fusoLeadTeste,
+    formatoData: formatoDataDoAgente(config.personality),
     ausenciaLead: agendaAusenciaTeste
       ? { rotulo: agendaAusenciaTeste.rotulo || null, semVolta: agendaAusenciaTeste.semVolta }
       : null,
@@ -771,6 +773,11 @@ export async function POST(request: NextRequest) {
     if (bolhas.length > 0) {
       const dg = aplicarGuardaDeDataLead(bolhas, locationTz);
       if (dg.changed) result.response.message = dg.messages;
+      // H134: paridade com o executor (a troca de formato é a última antes de enviar).
+      if (formatoDataDoAgente(config.personality) === "us") {
+        const us = paraDataAmericana(dg.changed ? dg.messages : bolhas, fusoLeadTeste?.tz || locationTz);
+        result.response.message = us.messages;
+      }
     }
   }
 
