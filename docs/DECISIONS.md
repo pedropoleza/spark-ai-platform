@@ -1245,8 +1245,12 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
 - **Medido** em `inbound_webhook_samples` (16 a 27/11, frota): 965 reenvios "read", 609 com mais de 10 min (até
   911 h). Todo "delivered" chegou com menos de 2 min. O dedup por `ghl_message_id` só segura se a original já
   entrou na fila; no Diego não tinha entrado (a IA não atendia o contato em 15/11).
-- **O conserto** (`releitura-webhook.ts`): inbound "read" com mais de 2 min entre `dateAdded` e o webhook não
-  entra na fila (`stale_read_replay`). Entrega atrasada de verdade chega "delivered" e segue.
+- **Na Alves Cury, novembro:** 11 entradas da fila eram mensagem de 30 a 221 h antes, em 7 contatos. Viraram 3
+  respostas da IA a leads (17/11, Diego em 20/11, 24/11 às 20h31 ET) e abriram a sequência de follow-up em 2
+  contatos antigos (H125).
+- **O conserto** (`releitura-webhook.ts`): inbound "read" com mais de 30 min entre `dateAdded` e o webhook não
+  entra na fila (`stale_read_replay`). Entrega atrasada de verdade chega "delivered" e segue. O corte é folgado:
+  "read" de 2 a 10 min pode ser a única cópia de uma mensagem cujo "delivered" se perdeu.
 - **Testes:** `test-h131-h134-alves`.
 
 ## H132 (2026-11-30): a equipe conversando com o lead conta como humano mesmo onde a IA nunca falou (Alves Cury, Maicon)
@@ -1255,8 +1259,9 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
   sem user). Ele mandou a data de nascimento e a Bruna entrou no meio oferecendo Zoom. A regra "IA nunca falou
   → saída sem user é automação" (Marcela Lana, boas-vindas do anúncio) leu a equipe como automação.
 - **O conserto** (`dialogoDaEquipe`): com a IA sem ter falado, 2 ou mais respostas a mensagens do lead nas
-  últimas 24 h (saída de chat que não é automação, espelho nem envio nosso, logo depois de uma entrada) é a
-  equipe conduzindo: o F52 pausa. A boas-vindas do anúncio (1 resposta, mesmo em várias bolhas) segue sem pausar.
+  últimas 24 h (saída de chat que não é automação, espelho nem envio nosso, 15 s ou mais depois de uma entrada,
+  fonte diferente de "api") é a equipe conduzindo: o F52 pausa. Robô de "espera a resposta" responde em
+  segundos e integração de terceiro sai como "api"; nenhum dos dois conta. A boas-vindas do anúncio (1 resposta, mesmo em várias bolhas) segue sem pausar.
   Paridade na pílula (`contact-controls`).
 - **Nota do mesmo dia:** no Maicon e no Diego, a pílula estava em "Vendas" (Bruna) desde 16/11, escolhida à
   mão; o "Desligado" não tinha sido marcado. O ícone vermelho que o dono viu às 09h36 era o "humano conduzindo"
@@ -1269,7 +1274,9 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
   vídeo", e o toque de 2 h saiu às 12h19 perguntando "assistiu o vídeo?"; o de 24 h repetiu o convite.
 - **O conserto** (`horario-do-lead.ts` + `scheduleFollowUps({ naoAntesDe })`): hora dita com pista de
   disponibilidade ("saio", "chego", "depois das", "só consigo", "assisto", "vejo") ou "à noite" (19h), hoje, no
-  fuso do lead e ainda no futuro, empurra a sequência inteira para o 1º toque sair 1 h depois. A janela noturna
+  fuso do lead e ainda no futuro, empurra a sequência inteira para o 1º toque sair 1 h depois. Duração ("daqui a 2
+  horas") e fala sobre amanhã não contam. Se o lead escrever de novo e a IA responder, a sequência é refeita do
+  zero (como sempre). A janela noturna
   (H123) leva para a manhã seguinte, quando a pergunta "conseguiu assistir?" já faz sentido.
 - **Testes:** `test-h131-h134-alves`.
 

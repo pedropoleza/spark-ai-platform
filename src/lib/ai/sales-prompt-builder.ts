@@ -322,6 +322,9 @@ ${turnStateBlock}`);
     parts.push(`### DADOS JÁ COLETADOS\n${collectedBlock}${pendingLine}`);
   }
 
+  // H134: o lead recebe a data como mês/dia (vale com ou sem lista de horários).
+  if (ctx.formatoData === "us") parts.push(RUNTIME_DATA_AMERICANA);
+
   if (ctx.config.objective !== "qualification_only") {
     if (ctx.agendaTravada) {
       parts.push(`### AGENDA AINDA NÃO LIBERADA PARA ESTE LEAD
@@ -366,7 +369,6 @@ ${ctx.availableSlots}
 Ao PROPOR, ofereça 2 opções ESPAÇADAS da lista (datas OU horários diferentes) — nunca duas coladas tipo "11:30 ou 12:00". Se a lista só tiver 1 opção, ofereça 1 (não invente uma segunda).
 Copie da lista o dia da semana, a data e a hora JUNTOS, da mesma linha: o horário de um dia não vale para outro dia. Todo horário que você oferecer é conferido com a agenda antes de sair. Escreva a data por extenso ("terça, 10 de novembro"), nunca com barra.
 Se o lead perguntar "qual o último horário?" ou um horário específico, responda SEMPRE com base na lista acima (ela já mostra o último horário real de cada dia). Nunca diga que um horário não existe sem checar a lista.`);
-      if (ctx.formatoData === "us") parts.push(RUNTIME_DATA_AMERICANA);
       const siglaLista = siglaDoFuso(ctx.timezone);
       if (ctx.fusoLead?.tz && !mesmoFuso(ctx.fusoLead.tz, ctx.timezone)) {
         const siglaLead = siglaDoFuso(ctx.fusoLead.tz);

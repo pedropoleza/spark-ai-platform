@@ -39,6 +39,8 @@ console.log("\nH131 · Diego, 20/11 10:51 ET: o formulário de 15/11 voltou como
   ok("mensagem nova 'delivered' passa", !ehReleituraAntiga({ ...replay, status: "delivered", dateAdded: "2026-11-20T15:51:18.000Z" }));
   ok("'delivered' atrasado (apagão de webhook) passa", !ehReleituraAntiga({ ...replay, status: "delivered" }));
   ok("'read' com 30 s passa (o dedup por id cuida)", !ehReleituraAntiga({ ...replay, dateAdded: "2026-11-20T15:50:48.900Z" }));
+  ok("'read' com 10 min passa (pode ser a única cópia)", !ehReleituraAntiga({ ...replay, dateAdded: "2026-11-20T15:41:18.900Z" }));
+  ok("'read' com 40 min é releitura", ehReleituraAntiga({ ...replay, dateAdded: "2026-11-20T15:11:18.900Z" }));
   ok("sem dateAdded passa", !ehReleituraAntiga({ ...replay, dateAdded: undefined }));
 }
 
@@ -93,6 +95,17 @@ console.log("\nH132 · Maicon, 20/11 09:34 ET: a equipe conversava pelo Instagra
     { id: "n4", direction: "outbound", body: "E hoje, você trabalha com o quê?", dateAdded: "2026-11-20T14:01:20.000Z", messageType: "TYPE_INSTAGRAM", source: "app", userId: "" },
   ];
   ok("envios da IA (id no log) não viram diálogo da equipe", !dialogoDaEquipe(nossos, { textos: [], ids: ["n2", "n4"] }, Date.parse("2026-11-20T14:02:00Z")));
+  // Robô de "espera a resposta" (responde em segundos) e integração via API não são a equipe.
+  const robo = [
+    { id: "r1", direction: "inbound", body: "oi", dateAdded: "2026-11-20T14:00:00.000Z", messageType: "TYPE_INSTAGRAM" },
+    { id: "r2", direction: "outbound", body: "Qual seu nome?", dateAdded: "2026-11-20T14:00:03.000Z", messageType: "TYPE_INSTAGRAM", source: "app", userId: "" },
+    { id: "r3", direction: "inbound", body: "Ana", dateAdded: "2026-11-20T14:01:00.000Z", messageType: "TYPE_INSTAGRAM" },
+    { id: "r4", direction: "outbound", body: "Qual seu estado?", dateAdded: "2026-11-20T14:01:02.000Z", messageType: "TYPE_INSTAGRAM", source: "app", userId: "" },
+    { id: "r5", direction: "inbound", body: "Florida", dateAdded: "2026-11-20T14:02:00.000Z", messageType: "TYPE_INSTAGRAM" },
+  ];
+  ok("robô que responde em 2 s não é a equipe", !dialogoDaEquipe(robo, { textos: [], ids: [] }, Date.parse("2026-11-20T14:02:10Z")));
+  const api = robo.map((m) => (m.direction === "outbound" ? { ...m, source: "api", dateAdded: m.dateAdded.replace(/:0[23]\./, ":40.") } : m));
+  ok("saída de fonte 'api' não conta como equipe", !dialogoDaEquipe(api, { textos: [], ids: [] }, Date.parse("2026-11-20T14:02:10Z")));
   ok("diálogo com mais de 24 h não conta", !dialogoDaEquipe(hist, { textos: [], ids: [] }, Date.parse("2026-11-21T15:00:00Z")));
   ok("classifyLastOutbound sem o sinal segue a regra antiga", classifyLastOutbound({ lastOutbound: { body: "x", userId: "", source: "app" }, aiTexts: [] }).isHuman === false);
 }
@@ -107,6 +120,8 @@ console.log("\nH133 · Vivi, 19/11 10:19 ET: 'Eu saio daqui umas 9 da noite'");
   ok("'vejo à noite' sem hora = 19h", horarioLivreDoLead("vejo à noite", agora, ET)?.toISOString() === "2026-11-20T00:00:00.000Z");
   ok("hora sem pista de disponibilidade não conta ('pode ser às 3?')", horarioLivreDoLead("pode ser às 3 da tarde?", agora, ET) === null);
   ok("hora que já passou não conta", horarioLivreDoLead("saio às 9 da manhã", agora, ET) === null);
+  ok("'saio daqui a 2 horas' é duração, não 2 da tarde", horarioLivreDoLead("saio daqui a 2 horas", agora, ET) === null);
+  ok("'só consigo amanhã às 9' não vira 21h de hoje", horarioLivreDoLead("só consigo amanhã às 9", agora, ET) === null);
   ok("lead da Califórnia: '9 da noite' no relógio dele (00:00 ET)", horarioLivreDoLead("saio às 9 da noite", agora, "America/Los_Angeles")?.toISOString() === "2026-11-20T05:00:00.000Z");
 }
 

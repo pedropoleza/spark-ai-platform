@@ -425,12 +425,17 @@ export function contatoDaEquipe<T extends MensagemDoHistoricoGhl>(
 
 /** Janela em que o vai e volta da equipe com o lead conta como conversa (H132). */
 export const JANELA_DIALOGO_MS = 24 * 60 * 60 * 1000;
+/** Resposta mais rápida que isto é robô (auto-resposta, fluxo "espera a resposta"), não pessoa. */
+export const RESPOSTA_HUMANA_MIN_MS = 15_000;
 
 /**
  * H132: a equipe respondeu o lead pelo menos 2 vezes nas últimas 24 h (cada
  * resposta = saída de chat, que não é automação, espelho nem envio nosso, logo
  * depois de uma entrada do lead). A boas-vindas automática do anúncio responde
  * 1 vez à 1ª mensagem; conversa de verdade tem vai e volta.
+ * Não conta: resposta em menos de 15 s depois do lead (robô de "espera a
+ * resposta") e saída de fonte "api" (integração de terceiro; o espelho do celular
+ * da equipe Stevo já é coberto pelo modo estrito do H105).
  */
 export function dialogoDaEquipe<T extends MensagemDoHistoricoGhl>(
   mensagens: T[],
@@ -445,20 +450,21 @@ export function dialogoDaEquipe<T extends MensagemDoHistoricoGhl>(
     })
     .sort((a, b) => Date.parse(String(a.dateAdded)) - Date.parse(String(b.dateAdded)));
   let respostas = 0;
-  let leadFalou = false;
+  let leadFalouEm: number | null = null;
   for (const m of ordenadas) {
     if (m.direction === "inbound") {
-      leadFalou = true;
+      leadFalouEm = Date.parse(String(m.dateAdded));
       continue;
     }
     if (m.direction !== "outbound") continue;
     if (ehSaidaAutomatica(m) || ehEspelhoDeEnvio(m, mensagens)) continue;
+    if (String(m.source || "").toLowerCase() === "api") continue;
     if (m.id && ia.ids.includes(String(m.id))) continue;
     const body = (m.body || "").trim();
     if (body && isAiEcho(body, ia.textos)) continue;
-    if (leadFalou) {
+    if (leadFalouEm !== null && Date.parse(String(m.dateAdded)) - leadFalouEm >= RESPOSTA_HUMANA_MIN_MS) {
       respostas++;
-      leadFalou = false;
+      leadFalouEm = null;
       if (respostas >= 2) return true;
     }
   }
