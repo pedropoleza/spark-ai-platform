@@ -4,6 +4,14 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-08] Márcia: boas-vindas novas sem a IA falando junto (H135)
+
+### Fixed
+- **A IA respondia no meio do roteiro de boas-vindas** (H135): o lead dizia "ok" à saudação do workflow e a IA
+  explicava o produto e pedia os dados no mesmo instante em que o workflow pedia. Agora o turno espera a
+  etiqueta do roteiro sair (`welcome_flow.hold_tag`) e a confirmação pura logo depois do roteiro não é
+  respondida (`welcome_flow.silence_ack_after_welcome`), com o follow-up recomeçando dali.
+
 ## [2026-11-30] Alves Cury: relatos de 19 e 20/11 e data mês/dia (#492)
 
 ### Fixed

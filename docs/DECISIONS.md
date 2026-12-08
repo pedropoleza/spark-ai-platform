@@ -1295,3 +1295,44 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
 - **Laboratório pós-deploy (30/11):** o modelo escreve "hoje, segunda, 30 de novembro" e saía "hoje, hoje,
   11/30". Quando "hoje"/"amanhã" já vem logo antes, fica só a data; no começo de frase ou de linha, "Hoje".
 - **Testes:** `test-h131-h134-alves` (inclui o Salvar do painel preservando o campo).
+
+## H135 (2026-12-08): a IA espera o roteiro de boas-vindas e não responde o "ok" do meio dele (Márcia, Five Star Ricos)
+
+- **O defeito (05/12, relato da Márcia).** "O funil de boas-vindas foi enviado e no mesmo segundo outras
+  mensagens se explicando e pedindo os dados de novo." Conferido no Spark Leads e no `execution_log`:
+  - lead f3B3ey7m: 21:07:17 anúncio; 21:07:52 saudação do workflow ("vou mandar um áudio, tá bom?");
+    21:08:17 o lead responde "Ok"; 21:08:53 áudio; 21:09:06 pedido dos dados; **21:09:15 a IA** explica o
+    produto e pede os dados de novo, 9 s depois do workflow;
+  - lead TZ0D8Pgg: "Okay! Thx!" no meio do roteiro; 15:38:53 pedido do workflow; 15:39:31 a IA pede de novo.
+- **A causa.** A entrada pela automação (H90) só cala a 1ª mensagem do lead. A 2ª, mandada no meio do roteiro,
+  era tratada como resposta: com o debounce de 40 s, o turno rodava enquanto o workflow ainda mandava o áudio
+  e o pedido. E o override de 1º turno do MC-9 obriga a IA a falar no 1º turno, então um "ok" virava sempre o
+  pedido de dados repetido.
+- **O conserto** (`boas-vindas.ts`, opt-in `agent_configs.welcome_flow`, migração `20261208150000`):
+  - **Espera** (`hold_tag`): o workflow põe a etiqueta no começo do roteiro e tira no fim. Com a etiqueta, o
+    turno do lead volta pra fila (`welcome_hold`, reavaliado a cada 15 s) e roda com o roteiro inteiro no
+    histórico. Teto `hold_max_seconds` (240 s): workflow quebrado não deixa o lead mudo
+    (`welcome_hold_released`). Etiqueta ilegível = a IA atende. A espera só vale com a entrada registrada e
+    nos 15 min seguintes a ela: etiqueta esquecida por um workflow quebrado não atrasa as respostas seguintes
+    (`etiqueta_velha`, `sem_entrada`).
+  - **Confirmação** (`silence_ack_after_welcome`): no 1º turno da IA depois da entrada pela automação, lote só
+    de confirmação ("ok", "tá bom", "sim", "👍", "tudo bem e vc?") nos 20 min seguintes à entrada não é
+    respondido (`welcome_ack_silenced`), e a sequência de follow-up recomeça dali. Sem recriar, o inbound
+    cancelava a sequência da entrada (H110) e quem disse "ok" e sumiu ficava sem toque e sem o vídeo do H124.
+    Vale UMA vez por contato. Número, pergunta ("E o áudio?", "Mando aqui?", "Oi?"), emoji de dúvida, palavra
+    fora da lista, áudio ou foto = a IA atende; a única pergunta tratada como confirmação é o cumprimento de
+    volta ("tudo bem e vc?").
+  - **Lote da entrada com resposta** (mesmo opt-in): o debounce reinicia a cada mensagem, então quem responde
+    ao roteiro em intervalos curtos fica com tudo no lote da 1ª mensagem, e o H90 engolia até os dados. Agora,
+    se o lote da entrada traz algo além do anúncio que não seja confirmação, a entrada é registrada e o turno
+    segue (a espera segura até o roteiro acabar).
+- **Revisão independente (08/12)** achou os 4 furos acima (pergunta como confirmação, silêncio repetido,
+  follow-up preso ao `start_on_entry`, espera sem entrada). Ficou de fora: `welcome_ack_silenced` não entra na
+  lista de silêncios com motivo do `medir_latencia_resposta`, igual ao `entry_suppressed` seguido de follow-up
+  hoje (o toque de 1 h conta como resposta lenta).
+- **Na Márcia:** `welcome_flow = {hold_tag: "boas-vindas em andamento", hold_max_seconds: 240,
+  silence_ack_after_welcome: true}`, debounce 60 s, `max_bubbles` 1, e o prompt pedido em 26/11 (sem explicar
+  o produto, dados completos vão direto para os 2 horários). O workflow "Incoming Lead > Message - v81" ganhou
+  o roteiro de 02/12 com os tempos dela e a etiqueta de espera.
+- **Testes:** `test-h135-boas-vindas` 112/112; `test-entry-by-automation` 23/23; `test-h125-entrada-etiqueta`
+  6/6; `test-h124-sem-resposta` 19/19; `test-h126-midia-automacao` 8/8; `test-h122-followup` 7/7.
