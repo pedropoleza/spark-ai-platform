@@ -6,6 +6,12 @@
  * HARDCODED em git (commit 753b6a1). Rotacionado em 00041 — este helper
  * rejeita explicitamente o valor antigo se alguém tentar usar.
  *
+ * Troca sem derrubar nada (H136, 2026-12-08): aceita o segredo ATUAL
+ * (`CRON_SECRET`) e, durante a troca, o ANTERIOR (`CRON_SECRET_PREVIOUS`). Quem
+ * chama com o anterior é registrado no log ("[cron-auth] segredo ANTERIOR"), e a
+ * troca só termina (apagar CRON_SECRET_PREVIOUS) quando esse registro zera.
+ * Passo a passo no docs/RUNBOOK.md, seção "Cron secret rotation".
+ *
  * Uso:
  *   import { isAuthorizedCron } from "@/lib/utils/cron-auth";
  *   export async function GET(request: NextRequest) {
@@ -15,8 +21,6 @@
  *     ...
  *   }
  */
-
-import type { NextRequest } from "next/server";
 
 /**
  * Valor antigo conhecido (queimado em commit 753b6a1, exposto em git history
@@ -28,60 +32,72 @@ const KNOWN_LEAKED_SECRETS = new Set([
   "spark-cron-secret-2026",
 ]);
 
-/**
- * Valida o header Authorization. Aceita também o header `x-vercel-cron`
- * (Vercel injeta esse em chamadas internas do Vercel Cron — sem precisar
- * passar Bearer). Se ambos estão ausentes, rejeita.
- */
-export function isAuthorizedCron(request: NextRequest): boolean {
-  // Vercel Cron interno
-  if (request.headers.get("x-vercel-cron")) {
-    return true;
+/** Comparação em tempo constante (mesmo tamanho; tamanho diferente já é false). */
+function iguais(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let mismatch = 0;
+  for (let i = 0; i < a.length; i++) mismatch |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return mismatch === 0;
+}
+
+/** Qual segredo o Bearer bate: "atual", "anterior" ou null. Exportado para teste. */
+export function segredoQueBate(provided: string): "atual" | "anterior" | null {
+  const atual = process.env.CRON_SECRET?.trim() || "";
+  const anterior = process.env.CRON_SECRET_PREVIOUS?.trim() || "";
+  // Avalia os dois sempre (não curto-circuita) para o tempo não dizer qual bateu.
+  const bateAtual = atual !== "" && iguais(provided, atual);
+  const bateAnterior = anterior !== "" && anterior !== atual && iguais(provided, anterior);
+  if (bateAtual) return "atual";
+  if (bateAnterior) return "anterior";
+  return null;
+}
+
+function rotulo(request: Request): string {
+  let path = "?";
+  try {
+    path = new URL(request.url).pathname;
+  } catch {
+    /* url relativa em teste */
   }
+  const ua = (request.headers.get("user-agent") || "").slice(0, 40);
+  return `path=${path} ua=${ua}`;
+}
 
+/**
+ * Valida o header Authorization (Bearer com o segredo atual ou, durante a troca, o
+ * anterior). Aceita também o header `x-vercel-cron`, por enquanto: ele NÃO prova
+ * nada (qualquer um manda esse header), então cada uso sem Bearer válido é
+ * registrado no log para a remoção segura (ver H136 no docs/DECISIONS.md).
+ */
+export function isAuthorizedCron(request: Request): boolean {
   const authHeader = request.headers.get("authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) return false;
+  const provided =
+    authHeader && authHeader.startsWith("Bearer ") ? authHeader.slice("Bearer ".length).trim() : "";
 
-  const provided = authHeader.slice("Bearer ".length).trim();
-  if (!provided) return false;
-
-  // Defesa: secret antigo conhecido nunca é aceito mesmo que ENV esteja
-  // desatualizado (force operadores a rotacionar).
-  //
-  // Override transitório: se ALLOW_LEAKED_CRON_SECRET=1, aceita o antigo
-  // com warning loud. Use APENAS durante deploy da rotação (até atualizar
-  // CRON_SECRET no Vercel + app.cron_secret GUC no Supabase). Remover essa
-  // env var assim que a rotação completar.
-  if (KNOWN_LEAKED_SECRETS.has(provided)) {
-    if (process.env.ALLOW_LEAKED_CRON_SECRET === "1") {
-      console.warn(
-        "[cron-auth] ⚠️  Aceitando secret VAZADO (ALLOW_LEAKED_CRON_SECRET=1). " +
-        "REMOVA essa env var assim que terminar a rotação do CRON_SECRET.",
-      );
-      // Compara mesmo assim com expected pra ainda validar — fail-safe:
-      // se ambos baterem (env e leaked), aceita; senão, ainda rejeita.
-    } else {
+  if (provided) {
+    // Defesa: secret antigo conhecido nunca é aceito mesmo que ENV esteja
+    // desatualizado (force operadores a rotacionar).
+    if (KNOWN_LEAKED_SECRETS.has(provided) && process.env.ALLOW_LEAKED_CRON_SECRET !== "1") {
       console.error(
-        "[cron-auth] Rejected request with KNOWN-LEAKED secret. " +
-        "Rotate CRON_SECRET (Vercel) and app.cron_secret GUC (Supabase) ASAP. " +
-        "Pra emergência, set ALLOW_LEAKED_CRON_SECRET=1 no Vercel.",
+        "[cron-auth] Rejected request with KNOWN-LEAKED secret. Rotate CRON_SECRET (Vercel) and cron_config.proactive_secret (Supabase).",
       );
       return false;
     }
+    const qual = segredoQueBate(provided);
+    if (qual === "anterior") {
+      console.warn(`[cron-auth] segredo ANTERIOR aceito (CRON_SECRET_PREVIOUS) ${rotulo(request)}`);
+      return true;
+    }
+    if (qual === "atual") return true;
   }
 
-  const expected = process.env.CRON_SECRET?.trim();
-  if (!expected) {
-    console.error("[cron-auth] CRON_SECRET env var não configurada");
-    return false;
+  // Vercel Cron manda o Bearer sozinho (CRON_SECRET está setado no projeto). O
+  // x-vercel-cron sem Bearer válido é o caminho que qualquer um consegue usar.
+  if (request.headers.get("x-vercel-cron")) {
+    console.warn(`[cron-auth] x-vercel-cron SEM Bearer válido (legado, a remover) ${rotulo(request)}`);
+    return true;
   }
 
-  // Comparação constante-time pra evitar timing attack (mesmo que diferença
-  // de poucos ns seja improvável de ser explorada via internet).
-  if (provided.length !== expected.length) return false;
-  let mismatch = 0;
-  for (let i = 0; i < provided.length; i++) {
-    mismatch |= provided.charCodeAt(i) ^ expected.charCodeAt(i);
-  }
-  return mismatch === 0;
+  if (!process.env.CRON_SECRET?.trim()) console.error("[cron-auth] CRON_SECRET env var não configurada");
+  return false;
 }

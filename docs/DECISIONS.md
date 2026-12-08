@@ -1336,3 +1336,42 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
   o roteiro de 02/12 com os tempos dela e a etiqueta de espera.
 - **Testes:** `test-h135-boas-vindas` 112/112; `test-entry-by-automation` 23/23; `test-h125-entrada-etiqueta`
   6/6; `test-h124-sem-resposta` 19/19; `test-h126-midia-automacao` 8/8; `test-h122-followup` 7/7.
+
+## H136 (2026-12-08): troca do segredo dos crons sem derrubar nada
+
+**Por quê:** em 08/12 um `select *` na `cron_config` exibiu o `proactive_secret` num log
+local. Esse valor é o `CRON_SECRET` da Vercel e autentica todo cron da plataforma.
+
+**O que a troca achou (medido em produção em 08/12):**
+- `process-message-queue`, `sparkbot-proactive` e `followup-runner` tinham o segredo
+  ESCRITO no comando do pg_cron (os três iguais ao da `cron_config`). Trocar só a
+  `cron_config`, como o RUNBOOK sugeria, derrubaria a fila da IA, o proativo e o follow-up.
+- `refresh-ghl-token-6h`, `signals-alert-5min`, `vigia-fila-3min`, `vigia-latencia-diario`
+  e `vigia-conta-diario` se autenticavam só com o header `x-vercel-cron: 1`. O app aceita
+  esse header sem segredo, e a Vercel não o remove de quem chama de fora: qualquer um
+  aciona essas rotas (e o `process-batch`, o `synthetic-test` e todo `isAuthorizedCron`)
+  mandando o header. Prova: os 5 jobs davam 200 só com ele.
+- 5 rotas (`followup-runner`, `marina-daily-appointments`, `refresh-ghl-token`,
+  `vigia-contas-mudas`, `vigia-fila`) tinham cópia própria da checagem e recusariam o
+  segredo anterior durante a troca.
+- Quem chama os crons (7 dias de log da Vercel): só `pg_net` (Supabase) e `vercel-cron/1.0`.
+  Zero 401, zero chamador externo.
+
+**O que mudou:**
+- `src/lib/utils/cron-auth.ts`: aceita `CRON_SECRET` e, durante a troca,
+  `CRON_SECRET_PREVIOUS`; quem entra pelo anterior fica no log
+  (`[cron-auth] segredo ANTERIOR aceito`), e é assim que se sabe que a troca terminou.
+  O `x-vercel-cron` sem Bearer ainda passa, mas cada uso fica no log
+  (`x-vercel-cron SEM Bearer válido`) para a remoção.
+- As 5 rotas com cópia própria usam o `isAuthorizedCron`.
+- Migration `20261208160000_cron_jobs_segredo_da_cron_config.sql` (aplicada em produção
+  antes do merge, com EXPLAIN de cada comando antes de alterar): os 8 jobs leem o Bearer da
+  `cron_config`. Nenhum job tem mais o valor no comando nem depende do `x-vercel-cron`.
+  Jobs verdes logo depois (fila a cada 10 s, proativo e follow-up a cada 30 s).
+- RUNBOOK: passo a passo novo (o antigo mandava `vercel --prod` e citava um GUC que
+  nunca existiu).
+- Teste: `scripts/test-cron-auth-troca.ts` (18/18), inclusive a trava "nenhuma route.ts
+  lê CRON_SECRET direto".
+
+**Pendente:** remover o aceite do `x-vercel-cron` sem Bearer depois de 1 dia inteiro sem
+o log `x-vercel-cron SEM Bearer válido` (cobre os 5 crons diários da Vercel).
