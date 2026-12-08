@@ -1373,5 +1373,103 @@ local. Esse valor é o `CRON_SECRET` da Vercel e autentica todo cron da platafor
 - Teste: `scripts/test-cron-auth-troca.ts` (18/18), inclusive a trava "nenhuma route.ts
   lê CRON_SECRET direto".
 
-**Pendente:** remover o aceite do `x-vercel-cron` sem Bearer depois de 1 dia inteiro sem
-o log `x-vercel-cron SEM Bearer válido` (cobre os 5 crons diários da Vercel).
+**A troca, feita em 08/12 (impressões sha256: antigo `342e75b03e`, novo `e6ee483a66`; os
+valores nunca apareceram em tela, log ou arquivo):**
+1. PR #42 no ar (aceita atual e anterior). 2. Vercel: `CRON_SECRET_PREVIOUS` = antigo,
+`CRON_SECRET` = novo, `vercel redeploy`. 3. Prova: novo 200, antigo 200, qualquer outro 401.
+4. `cron_config` atualizada às 14h32min33s UTC. 5. Conferência: todos os jobs do pg_cron
+verdes, zero 401 em rota de cron, zero uso do anterior depois do UPDATE (o único foi o
+`curl` de prova), e `vercel crons run /api/cron/vigia-contas-mudas` deu 200.
+6. `CRON_SECRET_PREVIOUS` apagado e PR #43 no ar no mesmo deploy (1300eaa).
+
+**x-vercel-cron fechado no mesmo dia (PR #43):** com os 8 jobs no Bearer e o Vercel Cron
+provado com Bearer (`vercel crons run` deu 200 sem log de header sozinho), o header sozinho
+passou a dar 401. Prova no deploy final: novo 200, só `x-vercel-cron` 401, sem nada 401;
+pg_cron e Vercel Cron seguem 200.
+
+## H137 (2026-12-08): causa do apagão de 26/11 a 02/12 (a IA de todas as contas surda por 5,5 dias)
+
+**O que aconteceu, com prova (logs de requisição da Vercel, retenção de 30 dias, e a fila):**
+- Última entrega do GHL na rota `/api/webhooks/inbound-message`: **26/11 às 20h00min40s ET**
+  (27/11 01:00:40 UTC). Última linha na `message_queue`: 19h59min55s ET. Última linha do
+  `execution_log`: 20h00min17s ET.
+- De 27/11 01:00:41 UTC a 02/12 18:22 UTC: **zero** POST na rota (varrido em janelas de 12 h).
+  O GHL não tentou entregar nada. Não foi a nossa rota recusando.
+- Primeira entrega de volta: **02/12 às 13h23min14s ET**, no minuto em que os eventos foram
+  religados no portal de desenvolvedor (Chrome do Pedro). Primeira linha na fila: 13h23min48s.
+- Nas 24 h antes do corte: **zero 4xx e zero 5xx** na rota; as últimas entregas antes do
+  corte deram 200 em menos de 0,5 s (p99 411 ms). Em 08/11 (12 h antes do corte, o que a
+  retenção alcança) também: zero erro, última entrega 01:06:45 UTC com 200. Ou seja, o
+  desligamento NÃO foi o GHL reagindo a falha nossa.
+- No portal (02/12): URL intacta e os interruptores de evento dos dois apps
+  (`6a28d06d2e0faa3facc8ccd6` e `68fd5ac9c40741a9f0177379` v2.1.3) todos desligados.
+  Mesmo quadro de 08/11. O Spark Tracker 2 desta vez não foi afetado.
+- Os dois cortes foram no início da noite de Nova York em dia de folga: 08/11 (domingo)
+  20h06 ET e 26/11 (Ação de Graças) 20h00 ET.
+- **Pista de quem:** 20 s e 54 s depois do último evento de 26/11, a URL do webhook recebeu
+  as únicas duas visitas de navegador do mês: um Chrome 124 Linux na AWS e um Chrome 155 no
+  Windows por VPN (rede M247 Europe, país US). Nenhum dos dois é nosso (o nosso GET de 02/12
+  foi `curl` de rede brasileira). Alguém estava com a URL na mão no minuto do corte. Em
+  08/11 não houve visita.
+
+**Causa:** os eventos dos dois apps do Marketplace foram desligados no portal de
+desenvolvedor do GHL. Quem desligou (pessoa com acesso à conta de desenvolvedor ou o
+próprio GHL) não dá para provar do nosso lado: o portal não estava logado nesta sessão e
+o histórico de alterações só o GHL tem.
+
+**O que se previne e foi feito:**
+- O apagão não se repete por 5 dias: o alarme de entrada (H138) avisa Pedro e Victor em até
+  2 h de horário ativo, por WhatsApp e e-mail.
+- **Pendente (👤 Pedro):** (1) no portal, conferir quem tem acesso à conta de desenvolvedor
+  (membros/colaboradores), trocar a senha e ligar 2FA; (2) abrir chamado no suporte de
+  desenvolvedor do GHL pedindo o registro de quem desligou os eventos em 09/11 01:06:45 UTC e
+  27/11 01:00:40 UTC, com os ids dos apps acima.
+- Efeito colateral já conhecido depois da volta: quem escreveu pela 1ª vez durante a queda
+  tem a próxima mensagem calada pela regra de entrada (P09).
+
+## H138 (2026-12-08): alarme de entrada da IA, por frota e por conta, com linha de base
+
+**Onde mora:** no Spark OS (`src/lib/ia-lead/vigia-entrada.ts`, cron `vigia-ia-lead` a cada 5
+min), lendo a `message_queue` daqui pela service key. Fica FORA da plataforma de propósito:
+se a plataforma cair, o vigia segue vivo. Runbook: `spark-os/_planning/VIGIA_IA_LEAD.md`.
+
+**Modelo:** perfil de ocupação por meia hora das últimas 4 semanas (dia útil separado de fim
+de semana e feriado dos EUA), surpresa do silêncio = soma de -ln(1-p) só entre 8h e 21h de
+Nova York. Limiares: frota 8 (dia útil) e 12 (fim de semana); conta 10 e 14. Conta só soma
+as meias horas em que a frota recebeu algo (o apagão é da frota). Ocupação, não contagem:
+a fila chega em rajada.
+
+**Prova na fila real (31/08 a 08/12, 20.974 mensagens, `spark-os/scripts/vigia-ia-backtest.ts`):**
+zero alarme falso da frota; pega os apagões de 08/11 e 26/11 e a queda do WhatsApp de 26/10;
+apagão simulado em cada hora de 02/11 a 06/12 vira alarme em no máximo 1h55 de horário ativo
+em dia útil (mediana 1h22) e 3h30 no fim de semana. Por conta, só a Horizon teria alarmado
+(28/09, 13/10, 19/11).
+
+**Por conta é mais lento, de propósito:** uma conta parada com o resto recebendo (simulado
+em 03, 04 e 07/12): Jussara alarma em mediana 2,7 h de horário ativo (máx. 3,1 h), Horizon
+8,5 h, Alves Cury cerca de 30 h; Vergus e Fabiana (4 a 5 mensagens por dia) não se separam de
+um dia fraco em menos de 2 a 3 dias. Limiar mais baixo daria alarme falso (silêncios normais
+chegaram a S = 9 nessas contas). O "menos de 2 h" é para o apagão da frota, o caso de 08/11 e
+26/11.
+
+**Achados da revisão independente e da prova em produção (corrigidos antes de dar como pronto):**
+- Na volta de um apagão longo, toda conta ainda sem mensagem carregaria o apagão inteiro e
+  alarmaria "é desta conta" em rajada. Conta agora só soma as meias horas em que a frota
+  recebeu algo; duas contas ou mais na mesma rodada viram um aviso só.
+- A produção lê só 29 dias, e a janela começava no meio do apagão de 09/11 a 16/11: sem a
+  mensagem de antes do buraco, 6 dias vazios entravam no perfil e o alarme passava de 2 h. O
+  começo da leitura agora conta como borda de apagão (PR #275 do spark-os).
+- Paginação para na página vazia; falha ao ler os agentes não cala a frota; conta que sai do
+  vigia fecha sem "Resolvido".
+
+**Prova em produção (08/12, 15h30 UTC, modo TESTE):** fila cortada às 9h ET; o alarme da frota
+abre às 10h45 ET (107 min, S = 8,29, "1 em 3.983"). Aviso TESTE mandado só ao Pedro: WhatsApp
+aceito (número final 7077) e e-mail aceito pelo Resend (remetente `alertas@spark-crm.com`, o
+único domínio verificado). Com a fila real, frota e todas as contas em "ok".
+
+**Aviso:** Pedro e Victor (lane `ambos`), WhatsApp pelo número de suporte, e-mail pelo Resend
+(canal novo do OS, para quando o WhatsApp estiver fora) e Discord; avisa a volta também.
+
+**Observação do dia:** depois das 13h UTC os timeouts de 5 s do pg_net subiram de ~6% para ~13%.
+Do lado da Vercel tudo deu 200; o `process-batch` passou de mediana 1,1 s (07/12) para 7,4 s
+(08/12) no mesmo horário. É o lote de IA demorando mais, não a autenticação. Vale olhar.
