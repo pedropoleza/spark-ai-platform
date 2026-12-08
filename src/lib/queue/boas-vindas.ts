@@ -45,6 +45,11 @@ export const HOLD_MAX_MS_PADRAO = 240_000;
 const HOLD_MAX_MS_TETO = 600_000;
 /** De quanto em quanto tempo o turno segurado é reavaliado. */
 export const HOLD_REAVALIA_MS = 15_000;
+/**
+ * A espera só vale perto da entrada. Etiqueta que ficou no contato porque o
+ * workflow quebrou no meio não pode atrasar 4 min cada resposta dali pra frente.
+ */
+export const HOLD_RELEVANCIA_DESDE_ENTRADA_MS = 15 * 60_000;
 /** Janela da boas-vindas para o silêncio da confirmação, contada da entrada. */
 export const ACK_JANELA_MS = 20 * 60_000;
 
@@ -67,6 +72,8 @@ export interface EsperaInput {
   etiquetasDoContato: readonly string[] | null;
   /** received_at da mensagem mais antiga do lote (ISO). */
   maisAntigaRecebidaEm: string | null | undefined;
+  /** conversation_state.entry_suppressed_at (ISO). Sem entrada registrada, vale só o teto do lote. */
+  entradaEm?: string | null;
   agora: Date;
   syntheticTrigger: boolean;
   manuallyResumed: boolean;
@@ -74,7 +81,7 @@ export interface EsperaInput {
 
 export type EsperaDecisao =
   | { segurar: true; esperouMs: number }
-  | { segurar: false; motivo: "sem_config" | "proativo" | "retomada_manual" | "sem_etiqueta" | "etiquetas_ilegiveis" | "teto" };
+  | { segurar: false; motivo: "sem_config" | "proativo" | "retomada_manual" | "sem_etiqueta" | "etiquetas_ilegiveis" | "teto" | "etiqueta_velha" };
 
 /**
  * Segura o turno enquanto o roteiro de boas-vindas está saindo?
@@ -88,6 +95,10 @@ export function decidirEspera(i: EsperaInput): EsperaDecisao {
   const alvo = i.holdTag;
   const tem = i.etiquetasDoContato.some((t) => (t ?? "").trim().toLowerCase() === alvo);
   if (!tem) return { segurar: false, motivo: "sem_etiqueta" };
+  const entrada = i.entradaEm ? Date.parse(i.entradaEm) : NaN;
+  if (Number.isFinite(entrada) && i.agora.getTime() - entrada > HOLD_RELEVANCIA_DESDE_ENTRADA_MS) {
+    return { segurar: false, motivo: "etiqueta_velha" };
+  }
   const desde = i.maisAntigaRecebidaEm ? Date.parse(i.maisAntigaRecebidaEm) : NaN;
   const esperouMs = Number.isFinite(desde) ? Math.max(0, i.agora.getTime() - desde) : 0;
   if (esperouMs >= i.holdMaxMs) return { segurar: false, motivo: "teto" };

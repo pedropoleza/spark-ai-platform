@@ -1477,6 +1477,7 @@ async function processGroup(
       holdMaxMs: welcomeFlow.holdMaxMs,
       etiquetasDoContato: await lerEtiquetasDoContato(),
       maisAntigaRecebidaEm: maisAntigaDoLote,
+      entradaEm: (convState as { entry_suppressed_at?: string | null } | null)?.entry_suppressed_at ?? null,
       agora: new Date(),
       syntheticTrigger: !!group.syntheticTrigger,
       manuallyResumed,
@@ -1506,7 +1507,7 @@ async function processGroup(
         if (logErr) console.warn("[Processor] falha ao auditar H135 espera:", logErr.message);
         return;
       }
-    } else if (espera.motivo === "teto" || espera.motivo === "etiquetas_ilegiveis") {
+    } else if (espera.motivo === "teto" || espera.motivo === "etiquetas_ilegiveis" || espera.motivo === "etiqueta_velha") {
       log("warn", `H135 espera da boas-vindas encerrada (${espera.motivo}), a IA atende`);
       const { error: logErr } = await supabase.from("execution_log").insert({
         agent_id: agent.id,

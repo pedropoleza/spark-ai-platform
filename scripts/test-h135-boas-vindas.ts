@@ -54,6 +54,10 @@ console.log("\n2) Espera enquanto o roteiro sai (caso f3B3ey, 05/12)");
   ok("turno proativo nosso não segura", decidirEspera({ ...base, syntheticTrigger: true }).segurar === false);
   ok("'Ativar IA' manual não segura", decidirEspera({ ...base, manuallyResumed: true }).segurar === false);
   ok("sem received_at → conta como 0 e segura (o teto vem da próxima leitura)", decidirEspera({ ...base, maisAntigaRecebidaEm: null }).segurar === true);
+  ok("entrada há 2 min e roteiro saindo → segura", decidirEspera({ ...base, entradaEm: "2026-12-05T21:08:11Z" }).segurar === true);
+  ok("etiqueta esquecida (entrada há 3 dias) → atende sem esperar", (() => { const r = decidirEspera({ ...base, entradaEm: "2026-12-02T21:08:11Z" }); return !r.segurar && r.motivo === "etiqueta_velha"; })());
+  ok("entrada exatamente no limite de 15 min → ainda segura", decidirEspera({ ...base, entradaEm: new Date(agora.getTime() - 15 * 60_000).toISOString() }).segurar === true);
+  ok("entrada com data inválida → vale só o teto do lote", decidirEspera({ ...base, entradaEm: "lixo" }).segurar === true);
 }
 
 console.log("\n3) O que é só confirmação");

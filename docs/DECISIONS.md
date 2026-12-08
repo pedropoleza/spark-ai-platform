@@ -1312,7 +1312,8 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
   - **Espera** (`hold_tag`): o workflow põe a etiqueta no começo do roteiro e tira no fim. Com a etiqueta, o
     turno do lead volta pra fila (`welcome_hold`, reavaliado a cada 15 s) e roda com o roteiro inteiro no
     histórico. Teto `hold_max_seconds` (240 s): workflow quebrado não deixa o lead mudo
-    (`welcome_hold_released`). Etiqueta ilegível = a IA atende.
+    (`welcome_hold_released`). Etiqueta ilegível = a IA atende. A espera só vale nos 15 min seguintes à
+    entrada: etiqueta esquecida por um workflow quebrado não atrasa as respostas seguintes (`etiqueta_velha`).
   - **Confirmação** (`silence_ack_after_welcome`): no 1º turno da IA depois da entrada pela automação, lote só
     de confirmação ("ok", "tá bom", "sim", "👍", "tudo bem e vc?") nos 20 min seguintes à entrada não é
     respondido (`welcome_ack_silenced`), e a sequência de follow-up recomeça dali. Sem recriar, o inbound
@@ -1322,5 +1323,5 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
   silence_ack_after_welcome: true}`, debounce 60 s, `max_bubbles` 1, e o prompt pedido em 26/11 (sem explicar
   o produto, dados completos vão direto para os 2 horários). O workflow "Incoming Lead > Message - v81" ganhou
   o roteiro de 02/12 com os tempos dela e a etiqueta de espera.
-- **Testes:** `test-h135-boas-vindas` 81/81; `test-entry-by-automation` 23/23; `test-h125-entrada-etiqueta`
+- **Testes:** `test-h135-boas-vindas` 85/85; `test-entry-by-automation` 23/23; `test-h125-entrada-etiqueta`
   6/6; `test-h124-sem-resposta` 19/19; `test-h126-midia-automacao` 8/8; `test-h122-followup` 7/7.
