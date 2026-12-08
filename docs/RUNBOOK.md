@@ -82,14 +82,7 @@ SELECT count(*) FROM supabase_migrations.schema_migrations;
 ```
 
 ### Cron secret rotation
-```bash
-# CRON_SECRET é validado em /api/cron/* via header
-# Rotacionar:
-# 1. Gerar novo: openssl rand -hex 32
-# 2. Update Vercel env: vercel env add CRON_SECRET production
-# 3. Update pg_cron jobs no Supabase (migration 00041 mostra como)
-# 4. Trigger redeploy
-```
+Passo a passo sem derrubar nada na seção "🔐 Cron secret rotation (CRON_SECRET)" abaixo (H136).
 
 ---
 
@@ -101,7 +94,7 @@ SELECT count(*) FROM supabase_migrations.schema_migrations;
 | `ANTHROPIC_API_KEY` | Vercel | Console Anthropic → idem |
 | `VOYAGE_API_KEY` | Vercel | Voyage AI dashboard → idem |
 | `GHL_CLIENT_SECRET` | Vercel | GHL Marketplace App → re-roll → Vercel update + redeploy |
-| `CRON_SECRET` | Vercel + Supabase | `openssl rand -hex 32` → Vercel + cada `cron.schedule` no Supabase |
+| `CRON_SECRET` | Vercel + `cron_config` | Seção "🔐 Cron secret rotation" (aceita o anterior durante a troca, H136) |
 | `JWT_SECRET` | Vercel | `openssl rand -hex 64` (Sparkbot Web JWT). Atenção: invalida sessões existentes. |
 | `SUPABASE_SERVICE_ROLE_KEY` | Vercel | Supabase Settings → API → reset (cuidado: usado em backend todo) |
 
@@ -377,26 +370,32 @@ re-envia termos.
 
 ## 🔐 Cron secret rotation (CRON_SECRET)
 
-**Secret atual hardcoded em `cron.job.command`** (pg_cron) — visível em
-qualquer dump/snapshot DB. Quando rotacionar:
+Atualizado em 2026-12-08 (H136). O segredo vive em DOIS lugares, sempre iguais:
+`CRON_SECRET` na Vercel (produção) e `public.cron_config.proactive_secret` no
+Supabase. Desde a migration `20261208160000` TODO job do pg_cron lê da
+`cron_config` (nenhum tem o valor escrito no comando). O app aceita o atual e,
+durante a troca, o anterior (`CRON_SECRET_PREVIOUS`), então não cai nada.
 
-1. Gerar novo secret: `openssl rand -hex 32`
-2. Setar GUC no Postgres (via SQL Editor com superuser):
-   ```sql
-   ALTER DATABASE postgres SET app.cron_secret TO '<novo-hex>';
-   ```
-   (precisa reconectar pra GUC entrar em vigor — feche/reabra SQL Editor)
-3. Atualizar Vercel env: `vercel env add CRON_SECRET production` (paste new)
-4. Re-deploy: `vercel --prod`
-5. Aplicar migration que substitui hardcoded por `current_setting('app.cron_secret', true)`:
-   ```sql
-   -- Drop + re-schedule cron com:
-   --   'Authorization', 'Bearer ' || current_setting('app.cron_secret', true)
-   ```
-6. Verificar: `SELECT current_setting('app.cron_secret', false);` retorna o novo.
+Nunca imprima o valor: leia com `select length(proactive_secret)` ou compare com
+hash, nunca `select *` na `cron_config`. Nunca `vercel --prod` (publica a árvore
+local): para aplicar env use `vercel redeploy <url do deploy de produção atual>`.
 
-**Hoje (2026-05-05)**: NÃO foi rotacionado. Migration 00041 declarava o
-GUC pattern mas nunca foi aplicada de fato. Fica como TODO pra Pedro.
+1. Gerar o novo numa variável de shell (sem eco): `NOVO=$(openssl rand -hex 32)`.
+2. Vercel, produção: `CRON_SECRET_PREVIOUS` = valor atual; `CRON_SECRET` = novo.
+3. `vercel redeploy` do deploy de produção atual e esperar `READY`.
+4. Conferir que o app aceita os dois: um cron com o novo e um com o antigo devem
+   dar 200 (o log mostra `[cron-auth] segredo ANTERIOR aceito` só para o antigo).
+5. `update public.cron_config set proactive_secret = <novo>, updated_at = now() where id = 1`.
+6. Esperar 15 min e conferir: `cron.job_run_details` verde, `net._http_response`
+   sem 401, e nenhum `[cron-auth] segredo ANTERIOR` novo no log da Vercel.
+   Disparar um cron da Vercel (`vercel crons run /api/cron/vigia-contas-mudas`) e ver 200.
+7. Apagar `CRON_SECRET_PREVIOUS` da Vercel, `vercel redeploy` de novo, e conferir
+   que o antigo agora dá 401 e os crons seguem 200.
+
+Pendente (H136): o `x-vercel-cron` sem Bearer ainda é aceito e qualquer um consegue
+mandar esse header. Nenhum job do pg_cron depende mais dele; o log
+`[cron-auth] x-vercel-cron SEM Bearer válido` mostra quem ainda depende. Com o log
+zerado por 1 dia inteiro (cobre os 5 crons diários da Vercel), remover o aceite.
 
 ---
 

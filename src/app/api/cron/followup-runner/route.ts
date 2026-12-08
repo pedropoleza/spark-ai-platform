@@ -8,19 +8,13 @@
 import { NextResponse } from "next/server";
 import { runFollowupTick } from "@/lib/account-assistant/proactive/followup-runner";
 import { reportError } from "@/lib/admin-signals/report-error";
+import { isAuthorizedCron } from "@/lib/utils/cron-auth";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
 
-function isAuthorized(req: Request): boolean {
-  if (req.headers.get("x-vercel-cron") === "1") return true;
-  const auth = req.headers.get("authorization") || "";
-  const expected = `Bearer ${process.env.CRON_SECRET || ""}`;
-  return auth === expected && expected !== "Bearer ";
-}
-
 export async function GET(req: Request) {
-  if (!isAuthorized(req)) {
+  if (!isAuthorizedCron(req)) {
     return NextResponse.json({ ok: false, error: "unauthorized" }, { status: 401 });
   }
 
