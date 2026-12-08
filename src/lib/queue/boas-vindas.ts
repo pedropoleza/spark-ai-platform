@@ -72,7 +72,7 @@ export interface EsperaInput {
   etiquetasDoContato: readonly string[] | null;
   /** received_at da mensagem mais antiga do lote (ISO). */
   maisAntigaRecebidaEm: string | null | undefined;
-  /** conversation_state.entry_suppressed_at (ISO). Sem entrada registrada, vale só o teto do lote. */
+  /** conversation_state.entry_suppressed_at (ISO). Sem entrada registrada, não espera. */
   entradaEm?: string | null;
   agora: Date;
   syntheticTrigger: boolean;
@@ -81,7 +81,7 @@ export interface EsperaInput {
 
 export type EsperaDecisao =
   | { segurar: true; esperouMs: number }
-  | { segurar: false; motivo: "sem_config" | "proativo" | "retomada_manual" | "sem_etiqueta" | "etiquetas_ilegiveis" | "teto" | "etiqueta_velha" };
+  | { segurar: false; motivo: "sem_config" | "proativo" | "retomada_manual" | "sem_etiqueta" | "etiquetas_ilegiveis" | "teto" | "etiqueta_velha" | "sem_entrada" };
 
 /**
  * Segura o turno enquanto o roteiro de boas-vindas está saindo?
@@ -95,8 +95,12 @@ export function decidirEspera(i: EsperaInput): EsperaDecisao {
   const alvo = i.holdTag;
   const tem = i.etiquetasDoContato.some((t) => (t ?? "").trim().toLowerCase() === alvo);
   if (!tem) return { segurar: false, motivo: "sem_etiqueta" };
+  // Sem entrada registrada não há roteiro desta entrada pra esperar (o workflow só
+  // roda uma vez por contato e a entrada é registrada antes de qualquer resposta).
+  // Sem isto, etiqueta esquecida atrasaria toda resposta em até o teto, sem fim.
   const entrada = i.entradaEm ? Date.parse(i.entradaEm) : NaN;
-  if (Number.isFinite(entrada) && i.agora.getTime() - entrada > HOLD_RELEVANCIA_DESDE_ENTRADA_MS) {
+  if (!Number.isFinite(entrada)) return { segurar: false, motivo: "sem_entrada" };
+  if (i.agora.getTime() - entrada > HOLD_RELEVANCIA_DESDE_ENTRADA_MS) {
     return { segurar: false, motivo: "etiqueta_velha" };
   }
   const desde = i.maisAntigaRecebidaEm ? Date.parse(i.maisAntigaRecebidaEm) : NaN;
@@ -156,11 +160,46 @@ export function ehSoConfirmacao(texto: string | null | undefined): boolean {
   if (!bruto) return false;
   if (bruto.length > 60) return false;
   if (/\d/.test(bruto)) return false;
+  if (EMOJI_DE_DUVIDA.test(bruto)) return false;
   const norm = normalizarTexto(bruto);
-  if (!norm) return /\p{Extended_Pictographic}/u.test(bruto); // só emoji
+  if (!norm) return soEmojiPositivo(bruto);
   const palavras = norm.split(" ");
   if (palavras.length > 8) return false;
+  // Pergunta não é confirmação ("E o áudio?", "Mando aqui?", "Oi?", "Pode ser?").
+  // A única exceção é o cumprimento de volta ("Tudo bem e vc?", "Oie, tudo bem?").
+  if (/[?¿]/.test(bruto)) return ehCumprimentoDeVolta(palavras);
   return palavras.every((p) => PALAVRAS_DE_CONFIRMACAO.has(p));
+}
+
+const PALAVRAS_DE_CUMPRIMENTO = new Set([
+  "oi", "oie", "oii", "ola", "tudo", "td", "bem", "sim", "otimo", "otima", "e", "vc", "voce", "tu", "contigo",
+  "com", "bom", "boa", "dia", "tarde", "noite", "por", "ai", "aqui",
+]);
+
+/** "Tudo bem e vc?", "Oie, tudo bem?", "e você?": pergunta que só devolve o cumprimento. */
+function ehCumprimentoDeVolta(palavras: string[]): boolean {
+  if (!palavras.every((p) => PALAVRAS_DE_CUMPRIMENTO.has(p))) return false;
+  const devolve = palavras.includes("e") && palavras.some((p) => p === "vc" || p === "voce" || p === "tu" || p === "contigo");
+  return palavras.includes("tudo") || palavras.includes("td") || devolve;
+}
+
+/** Emoji de dúvida ou estranhamento nunca é confirmação. */
+const EMOJI_DE_DUVIDA = /[\u{1F914}\u{2753}\u{2754}\u{1F9D0}\u{1F615}\u{1F928}\u{1F612}\u{1F644}\u{1F610}\u{1F611}\u{1F636}\u{1F61F}\u{1F641}\u{2639}]/u;
+
+/** Só emoji, e todos de confirmação/carinho (👍 🙏 😊 🤗 ❤️ 👏 ✅ 👌 ...). */
+const EMOJI_POSITIVO = new Set([
+  0x1f44d, 0x1f64f, 0x1f60a, 0x1f917, 0x2764, 0x2665, 0x1f44f, 0x1f970, 0x1f60d, 0x2705, 0x1f44c, 0x1f642,
+  0x1f600, 0x1f603, 0x1f604, 0x1f601, 0x1faf6, 0x1f49b, 0x1f499, 0x1f49a, 0x1f49c, 0x1f9e1, 0x1f90d, 0x1f496,
+  0x1f495, 0x1f618, 0x263a, 0x1f64c, 0x1f4aa, 0x1f339, 0x1f337, 0x2728, 0x1f609, 0x1f91d, 0x270c, 0x1f970,
+  0x1f60c, 0x1f607, 0x1f973, 0x1f389, 0x1f44b,
+]);
+function soEmojiPositivo(bruto: string): boolean {
+  const limpo = bruto.replace(/[\u{FE0F}\u{FE0E}\u{200D}\u{1F3FB}-\u{1F3FF}\s]/gu, "");
+  if (!limpo) return false;
+  for (const ch of limpo) {
+    if (!EMOJI_POSITIVO.has(ch.codePointAt(0) ?? 0)) return false;
+  }
+  return true;
 }
 
 export interface ConfirmacaoInput {
@@ -172,6 +211,8 @@ export interface ConfirmacaoInput {
   entrySuppressedAt: string | null | undefined;
   /** A IA já falou com este lead (last_ai_response_at ou message_count > 0). */
   iaJaFalou: boolean;
+  /** Já houve um `welcome_ack_silenced` deste agente para este contato: o silêncio vale uma vez só. */
+  jaCalouAntes: boolean;
   mensagens: ReadonlyArray<{
     message_body?: string | null;
     audio_url?: string | null;
@@ -190,7 +231,7 @@ export interface ConfirmacaoInput {
 export function deveCalarConfirmacaoDaBoasVindas(i: ConfirmacaoInput): boolean {
   if (!i.silenceAck || !i.entryByAutomation) return false;
   if (i.syntheticTrigger || i.manuallyResumed) return false;
-  if (!i.entrySuppressedAt || i.iaJaFalou) return false;
+  if (!i.entrySuppressedAt || i.iaJaFalou || i.jaCalouAntes) return false;
   const entrada = Date.parse(i.entrySuppressedAt);
   if (!Number.isFinite(entrada)) return false;
   const doLead = i.mensagens.filter((m) => {
@@ -209,4 +250,30 @@ export function deveCalarConfirmacaoDaBoasVindas(i: ConfirmacaoInput): boolean {
     .sort((a, b) => b - a)[0];
   const referencia = Number.isFinite(ultima) ? (ultima as number) : i.agora.getTime();
   return referencia - entrada <= ACK_JANELA_MS;
+}
+
+/**
+ * O lote da ENTRADA (o que o H90 cala) traz, além da 1ª mensagem do lead, algo que
+ * precisa de resposta (dado, pergunta, áudio, foto)? Com o debounce reiniciando a
+ * cada mensagem, quem responde ao roteiro em intervalos curtos fica com tudo no
+ * mesmo lote da entrada, e o H90 engolia até os dados. A 1ª mensagem (o anúncio)
+ * continua sendo da automação; confirmação e cumprimento também.
+ */
+export function entradaTemRespostaDoLead(
+  mensagens: ConfirmacaoInput["mensagens"],
+  ehCorpoSintetico: (corpo: string) => boolean,
+): boolean {
+  const doLead = mensagens
+    .filter((m) => {
+      const corpo = (m.message_body ?? "").trim();
+      return !(corpo && ehCorpoSintetico(corpo) && !m.audio_url && !(m.media_attachments?.length));
+    })
+    .slice()
+    .sort((a, b) => (a.received_at ?? "").localeCompare(b.received_at ?? ""));
+  return doLead.slice(1).some((m) => {
+    if (m.audio_url) return true;
+    if (Array.isArray(m.media_attachments) && m.media_attachments.length > 0) return true;
+    const corpo = (m.message_body ?? "").trim();
+    return !!corpo && !ehSoConfirmacao(corpo);
+  });
 }

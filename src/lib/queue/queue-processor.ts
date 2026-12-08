@@ -223,6 +223,7 @@ import {
   HOLD_REAVALIA_MS,
   decidirEspera,
   deveCalarConfirmacaoDaBoasVindas,
+  entradaTemRespostaDoLead,
   lerWelcomeFlow,
 } from "@/lib/queue/boas-vindas";
 import { agendaLiberadaPorEtiqueta, etiquetasDoContato } from "@/lib/queue/booking-tag-gate";
@@ -1257,6 +1258,8 @@ async function processGroup(
   // gate de fato ia agir (turno proativo ou 1ª mensagem), e lidas na hora do
   // processamento: o workflow põe a etiqueta antes de ligar a IA, e o debounce
   // dá folga pro evento do campo chegar antes da etiqueta sem errar.
+  // H135: config do roteiro de boas-vindas (espera e silêncio da confirmação).
+  const welcomeFlow = lerWelcomeFlow(config as { welcome_flow?: unknown });
   const etiquetaEntrada = etiquetaDaEntrada(config as { entry_by_automation_tag?: string | null });
   let etiquetasLidas: string[] | null | undefined;
   // Lê as etiquetas do contato UMA vez por turno (H111 e H135 usam a mesma leitura).
@@ -1303,8 +1306,11 @@ async function processGroup(
   // Registra a entrada silenciada (a automação abriu, a IA calou) e, com o opt-in
   // H110, abre a sequência de follow-ups. `via` = o que fez a entrada: a 1ª
   // mensagem do lead (caminho de sempre) ou a etiqueta que chegou depois (H125).
-  const registrarEntradaSilenciada = async (via: "mensagem" | "etiqueta"): Promise<void> => {
+  // H135: instante da entrada registrada NESTE turno (o convState lido no começo está velho).
+  let entradaRegistradaNesteTurno: string | null = null;
+  const registrarEntradaSilenciada = async (via: "mensagem" | "etiqueta", engoliu = true): Promise<void> => {
     const agoraIso = new Date().toISOString();
+    entradaRegistradaNesteTurno = agoraIso;
     const { error: upErr } = await supabase
       .from("conversation_state")
       .upsert(
@@ -1327,7 +1333,7 @@ async function processGroup(
       action_type: "entry_suppressed",
       action_payload:
         via === "mensagem"
-          ? { messages_swallowed: group.messages.length, body_preview: group.aggregatedBody.slice(0, 120) }
+          ? { messages_swallowed: engoliu ? group.messages.length : 0, body_preview: group.aggregatedBody.slice(0, 120), ...(engoliu ? {} : { turno_segue: "H135: o lote traz resposta do lead além da 1ª mensagem" }) }
           : { via: "etiqueta", trigger: group.syntheticTrigger ? `${group.syntheticTrigger.kind}:${group.syntheticTrigger.key}` : null },
       success: true,
     });
@@ -1452,6 +1458,14 @@ async function processGroup(
       log("log", `entrada pela automação: ${group.contactId} sem a etiqueta "${etiquetaEntrada}", a IA atende a 1ª mensagem`);
       silenciar = false;
     }
+    if (silenciar && welcomeFlow.silenceAck && entradaTemRespostaDoLead(group.messages, isReactiveTriggerBody)) {
+      // H135: o lote da entrada também traz resposta do lead ao roteiro (dado,
+      // pergunta, áudio). A entrada é registrada (follow-ups do H110 incluídos), mas
+      // o turno segue: a espera abaixo segura até o roteiro acabar e a IA responde.
+      log("log", `entrada pela automação: lote de ${group.contactId} traz resposta do lead além da 1ª mensagem, entrada registrada e o turno segue (H135)`);
+      await registrarEntradaSilenciada("mensagem", false);
+      silenciar = false;
+    }
     if (silenciar) {
       log("log", `entrada pela automação: 1ª mensagem de ${group.contactId} silenciada — a IA assume na resposta do lead`);
       await registrarEntradaSilenciada("mensagem");
@@ -1463,7 +1477,6 @@ async function processGroup(
   // juntos. Ver boas-vindas.ts. Os dois blocos são opt-in (`welcome_flow`) e rodam
   // depois da entrada pela automação: a 1ª mensagem do lead continua sendo calada
   // pelo H90 como sempre; aqui só chegam as respostas do lead.
-  const welcomeFlow = lerWelcomeFlow(config as { welcome_flow?: unknown });
 
   // 1) Espera: enquanto o contato tem a etiqueta do roteiro, o turno volta pra fila.
   // Turno proativo e "Ativar IA" manual nunca esperam (nem leem etiqueta à toa).
@@ -1477,7 +1490,7 @@ async function processGroup(
       holdMaxMs: welcomeFlow.holdMaxMs,
       etiquetasDoContato: await lerEtiquetasDoContato(),
       maisAntigaRecebidaEm: maisAntigaDoLote,
-      entradaEm: (convState as { entry_suppressed_at?: string | null } | null)?.entry_suppressed_at ?? null,
+      entradaEm: entradaRegistradaNesteTurno ?? (convState as { entry_suppressed_at?: string | null } | null)?.entry_suppressed_at ?? null,
       agora: new Date(),
       syntheticTrigger: !!group.syntheticTrigger,
       manuallyResumed,
@@ -1507,7 +1520,7 @@ async function processGroup(
         if (logErr) console.warn("[Processor] falha ao auditar H135 espera:", logErr.message);
         return;
       }
-    } else if (espera.motivo === "teto" || espera.motivo === "etiquetas_ilegiveis" || espera.motivo === "etiqueta_velha") {
+    } else if (espera.motivo === "teto" || espera.motivo === "etiquetas_ilegiveis" || espera.motivo === "etiqueta_velha" || espera.motivo === "sem_entrada") {
       log("warn", `H135 espera da boas-vindas encerrada (${espera.motivo}), a IA atende`);
       const { error: logErr } = await supabase.from("execution_log").insert({
         agent_id: agent.id,
@@ -1526,23 +1539,35 @@ async function processGroup(
   // "ok"/"tá bom"/"sim", fica calado. O roteiro acabou de pedir os dados; responder
   // é pedir de novo. A sequência de follow-up recomeça daqui (o inbound cancelaria
   // a da entrada e quem disse "ok" e sumiu ficaria sem toque).
-  if (
-    deveCalarConfirmacaoDaBoasVindas({
-      silenceAck: welcomeFlow.silenceAck,
-      entryByAutomation: (config as { entry_by_automation?: boolean | null }).entry_by_automation === true,
-      syntheticTrigger: !!group.syntheticTrigger,
-      manuallyResumed,
-      entrySuppressedAt: (convState as { entry_suppressed_at?: string | null } | null)?.entry_suppressed_at,
-      iaJaFalou: conversationActive,
-      mensagens: group.messages,
-      ehCorpoSintetico: isReactiveTriggerBody,
-      agora: new Date(),
-    })
-  ) {
+  const entradaParaConfirmacao = {
+    silenceAck: welcomeFlow.silenceAck,
+    entryByAutomation: (config as { entry_by_automation?: boolean | null }).entry_by_automation === true,
+    syntheticTrigger: !!group.syntheticTrigger,
+    manuallyResumed,
+    entrySuppressedAt: entradaRegistradaNesteTurno ?? (convState as { entry_suppressed_at?: string | null } | null)?.entry_suppressed_at,
+    iaJaFalou: conversationActive,
+    mensagens: group.messages,
+    ehCorpoSintetico: isReactiveTriggerBody,
+    agora: new Date(),
+  };
+  let calarConfirmacao = deveCalarConfirmacaoDaBoasVindas({ ...entradaParaConfirmacao, jaCalouAntes: false });
+  if (calarConfirmacao) {
+    // Uma vez só: o 2º "ok" (ou "Oi?" depois do silêncio) é atendido. A consulta só
+    // roda quando o silêncio ia acontecer. Erro de leitura = atende (fail-open).
+    const { count: jaCalou, error: jaCalouErr } = await supabase
+      .from("execution_log")
+      .select("id", { count: "exact", head: true })
+      .eq("agent_id", agent.id)
+      .eq("contact_id", group.contactId)
+      .eq("action_type", "welcome_ack_silenced");
+    if (jaCalouErr || (jaCalou ?? 0) > 0) calarConfirmacao = false;
+  }
+  if (calarConfirmacao) {
     log("log", `H135 lead só confirmou o roteiro ("${group.aggregatedBody.slice(0, 60)}"), a IA não responde`);
     const fuCfgAck = (config as { follow_up_config?: FollowUpConfig | null }).follow_up_config;
     let followupsRecriados = false;
-    if (deveIniciarFollowUpsNaEntrada(fuCfgAck)) {
+    // Mesmo critério do agendamento depois de um turno normal (seção 10): basta o follow-up ligado.
+    if (fuCfgAck?.enabled === true) {
       await scheduleFollowUps({
         agentId: agent.id,
         locationId: group.locationId,

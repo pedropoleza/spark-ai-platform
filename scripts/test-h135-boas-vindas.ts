@@ -8,6 +8,7 @@ import {
   decidirEspera,
   deveCalarConfirmacaoDaBoasVindas,
   ehSoConfirmacao,
+  entradaTemRespostaDoLead,
   lerWelcomeFlow,
   type ConfirmacaoInput,
   type EsperaInput,
@@ -39,6 +40,7 @@ console.log("\n2) Espera enquanto o roteiro sai (caso f3B3ey, 05/12)");
     holdMaxMs: 240_000,
     etiquetasDoContato: ["anuncio", "ai qualification active", "boas-vindas em andamento"],
     maisAntigaRecebidaEm: "2026-12-05T21:08:17Z", // o "Ok" do lead
+    entradaEm: "2026-12-05T21:08:11Z",
     agora,
     syntheticTrigger: false,
     manuallyResumed: false,
@@ -57,7 +59,8 @@ console.log("\n2) Espera enquanto o roteiro sai (caso f3B3ey, 05/12)");
   ok("entrada há 2 min e roteiro saindo → segura", decidirEspera({ ...base, entradaEm: "2026-12-05T21:08:11Z" }).segurar === true);
   ok("etiqueta esquecida (entrada há 3 dias) → atende sem esperar", (() => { const r = decidirEspera({ ...base, entradaEm: "2026-12-02T21:08:11Z" }); return !r.segurar && r.motivo === "etiqueta_velha"; })());
   ok("entrada exatamente no limite de 15 min → ainda segura", decidirEspera({ ...base, entradaEm: new Date(agora.getTime() - 15 * 60_000).toISOString() }).segurar === true);
-  ok("entrada com data inválida → vale só o teto do lote", decidirEspera({ ...base, entradaEm: "lixo" }).segurar === true);
+  ok("sem entrada registrada → não espera (etiqueta esquecida não atrasa)", (() => { const r = decidirEspera({ ...base, entradaEm: null }); return !r.segurar && r.motivo === "sem_entrada"; })());
+  ok("entrada com data inválida → não espera", decidirEspera({ ...base, entradaEm: "lixo" }).segurar === false);
 }
 
 console.log("\n3) O que é só confirmação");
@@ -65,6 +68,7 @@ const confirma = [
   "Ok", "ok", "Okay! \nThx!", "Tá bom", "ta bom 🙏", "Sim", "sim!", "👍", "🙏🏻🙏🏻", "Obrigada", "Beleza",
   "Tudo bem e vc?", "Tudo sim, e você?", "Oi", "Oie, tudo bem?", "Bom dia", "Combinado 🤗", "Entendi",
   "Vou ouvir o áudio", "Já te mando os dados", "ok, obrigado", "Perfeito!", "Claro", "Pode ser",
+  "e vc?", "Tudo ótimo, e você?", "Oi, tudo bem?", "👍🏻", "🙏🏽🙏🏽", "❤️", "🤗😊",
 ];
 for (const t of confirma) ok(`"${t.replace(/\n/g, " ")}" é confirmação`, ehSoConfirmacao(t));
 const naoConfirma = [
@@ -73,6 +77,8 @@ const naoConfirma = [
   "Moro em Massachusetts", "ok mas qual o valor?", "", "   ",
   "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok",
   "Me liga amanhã", "Pode me ligar?", "No",
+  // revisão independente (08/12): pergunta com palavra da lista não é confirmação
+  "E o áudio?", "Mando os dados aqui?", "Envio aqui?", "Dados?", "Oi?", "Pode ser?", "🤔", "ok 🤔", "❓", "😕",
 ];
 for (const t of naoConfirma) ok(`"${t.replace(/\n/g, " ").slice(0, 40)}" NÃO é confirmação`, !ehSoConfirmacao(t));
 
@@ -86,6 +92,7 @@ console.log("\n4) Silêncio do 1º turno depois do roteiro");
     manuallyResumed: false,
     entrySuppressedAt: entrada,
     iaJaFalou: false,
+    jaCalouAntes: false,
     mensagens: [{ message_body: "Ok", received_at: "2026-12-05T21:08:17Z" }],
     ehCorpoSintetico: isReactiveTriggerBody,
     agora: new Date("2026-12-05T21:10:30Z"),
@@ -119,6 +126,21 @@ console.log("\n4) Silêncio do 1º turno depois do roteiro");
     { message_body: "ok", received_at: "2026-12-05T21:08:17Z" },
   ] }));
   ok("entrada com data inválida → atende", !deveCalarConfirmacaoDaBoasVindas({ ...base, entrySuppressedAt: "lixo" }));
+  ok("já calou um 'ok' deste lead → o 2º é atendido (uma vez só)", !deveCalarConfirmacaoDaBoasVindas({ ...base, jaCalouAntes: true }));
+  ok("'E o áudio?' → atende", !deveCalarConfirmacaoDaBoasVindas({ ...base, mensagens: [{ message_body: "E o áudio?", received_at: "2026-12-05T21:09:00Z" }] }));
+}
+
+console.log("\n5) Lote da entrada com resposta do lead além do anúncio");
+{
+  const anuncio = { message_body: "📢 Veio de anúncio (instagram): \"Márcia Oliveira\"\nhttps://www.instagram.com/p/Da5ygCPMXFx/\n\nQuero entender como funciona o seguro com benefício em vida.", received_at: "2026-12-05T21:07:17Z" };
+  const gatilho = { message_body: "__reactive_trigger__:tag_added:anuncio", received_at: "2026-12-05T21:07:18Z" };
+  ok("só o anúncio → a automação abre, a IA cala (H90 de sempre)", !entradaTemRespostaDoLead([anuncio, gatilho], isReactiveTriggerBody));
+  ok("anúncio + 'tudo bem e vc?' + 'ok' → cala tudo", !entradaTemRespostaDoLead([anuncio, gatilho, { message_body: "Tudo bem e vc?", received_at: "2026-12-05T21:07:30Z" }, { message_body: "ok", received_at: "2026-12-05T21:08:00Z" }], isReactiveTriggerBody));
+  ok("anúncio + dados no mesmo lote → a IA responde (não engole os dados)", entradaTemRespostaDoLead([anuncio, { message_body: "ok", received_at: "2026-12-05T21:07:40Z" }, { message_body: "Maria Silva, 05/03/1980, Florida, não fumo", received_at: "2026-12-05T21:08:30Z" }], isReactiveTriggerBody));
+  ok("anúncio + pergunta → responde", entradaTemRespostaDoLead([anuncio, { message_body: "Quanto custa?", received_at: "2026-12-05T21:07:40Z" }], isReactiveTriggerBody));
+  ok("anúncio + áudio → responde", entradaTemRespostaDoLead([anuncio, { message_body: "🎤 Mensagem de voz (0:12)", audio_url: "https://x/a.ogg", received_at: "2026-12-05T21:07:40Z" }], isReactiveTriggerBody));
+  ok("ordem da fila não importa (o mais antigo é o anúncio)", entradaTemRespostaDoLead([{ message_body: "Quanto custa?", received_at: "2026-12-05T21:07:40Z" }, anuncio], isReactiveTriggerBody));
+  ok("lote vazio → nada", !entradaTemRespostaDoLead([], isReactiveTriggerBody));
 }
 
 console.log(`\n${pass} passaram, ${fail} falharam`);

@@ -1312,16 +1312,27 @@ manhã no horário dele faz o turno ser refeito 1x pedindo tarde ou noite no hor
   - **Espera** (`hold_tag`): o workflow põe a etiqueta no começo do roteiro e tira no fim. Com a etiqueta, o
     turno do lead volta pra fila (`welcome_hold`, reavaliado a cada 15 s) e roda com o roteiro inteiro no
     histórico. Teto `hold_max_seconds` (240 s): workflow quebrado não deixa o lead mudo
-    (`welcome_hold_released`). Etiqueta ilegível = a IA atende. A espera só vale nos 15 min seguintes à
-    entrada: etiqueta esquecida por um workflow quebrado não atrasa as respostas seguintes (`etiqueta_velha`).
+    (`welcome_hold_released`). Etiqueta ilegível = a IA atende. A espera só vale com a entrada registrada e
+    nos 15 min seguintes a ela: etiqueta esquecida por um workflow quebrado não atrasa as respostas seguintes
+    (`etiqueta_velha`, `sem_entrada`).
   - **Confirmação** (`silence_ack_after_welcome`): no 1º turno da IA depois da entrada pela automação, lote só
     de confirmação ("ok", "tá bom", "sim", "👍", "tudo bem e vc?") nos 20 min seguintes à entrada não é
     respondido (`welcome_ack_silenced`), e a sequência de follow-up recomeça dali. Sem recriar, o inbound
     cancelava a sequência da entrada (H110) e quem disse "ok" e sumiu ficava sem toque e sem o vídeo do H124.
-    Número, pergunta, palavra fora da lista, áudio ou foto = a IA atende.
+    Vale UMA vez por contato. Número, pergunta ("E o áudio?", "Mando aqui?", "Oi?"), emoji de dúvida, palavra
+    fora da lista, áudio ou foto = a IA atende; a única pergunta tratada como confirmação é o cumprimento de
+    volta ("tudo bem e vc?").
+  - **Lote da entrada com resposta** (mesmo opt-in): o debounce reinicia a cada mensagem, então quem responde
+    ao roteiro em intervalos curtos fica com tudo no lote da 1ª mensagem, e o H90 engolia até os dados. Agora,
+    se o lote da entrada traz algo além do anúncio que não seja confirmação, a entrada é registrada e o turno
+    segue (a espera segura até o roteiro acabar).
+- **Revisão independente (08/12)** achou os 4 furos acima (pergunta como confirmação, silêncio repetido,
+  follow-up preso ao `start_on_entry`, espera sem entrada). Ficou de fora: `welcome_ack_silenced` não entra na
+  lista de silêncios com motivo do `medir_latencia_resposta`, igual ao `entry_suppressed` seguido de follow-up
+  hoje (o toque de 1 h conta como resposta lenta).
 - **Na Márcia:** `welcome_flow = {hold_tag: "boas-vindas em andamento", hold_max_seconds: 240,
   silence_ack_after_welcome: true}`, debounce 60 s, `max_bubbles` 1, e o prompt pedido em 26/11 (sem explicar
   o produto, dados completos vão direto para os 2 horários). O workflow "Incoming Lead > Message - v81" ganhou
   o roteiro de 02/12 com os tempos dela e a etiqueta de espera.
-- **Testes:** `test-h135-boas-vindas` 85/85; `test-entry-by-automation` 23/23; `test-h125-entrada-etiqueta`
+- **Testes:** `test-h135-boas-vindas` 112/112; `test-entry-by-automation` 23/23; `test-h125-entrada-etiqueta`
   6/6; `test-h124-sem-resposta` 19/19; `test-h126-midia-automacao` 8/8; `test-h122-followup` 7/7.
