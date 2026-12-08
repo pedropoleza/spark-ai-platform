@@ -7,7 +7,7 @@
  * nenhum) ou se não houver agendamentos no dia (não gera ruído em dia sem encontro).
  * Ativação (👤): setar MARINA_DAILY_PHONE (+ STEVO_SEND_ENABLED=1) na Vercel.
  *
- * Segurança: header `Authorization: Bearer <CRON_SECRET>` ou `x-vercel-cron: 1`.
+ * Segurança: header `Authorization: Bearer <CRON_SECRET>` (o Vercel Cron manda sozinho; H136).
  */
 import { NextResponse } from "next/server";
 import { runMarinaDailyDigest } from "@/lib/account-assistant/marina-daily";

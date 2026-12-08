@@ -65,9 +65,12 @@ function rotulo(request: Request): string {
 
 /**
  * Valida o header Authorization (Bearer com o segredo atual ou, durante a troca, o
- * anterior). Aceita também o header `x-vercel-cron`, por enquanto: ele NÃO prova
- * nada (qualquer um manda esse header), então cada uso sem Bearer válido é
- * registrado no log para a remoção segura (ver H136 no docs/DECISIONS.md).
+ * anterior). O header `x-vercel-cron` NÃO autentica mais (H136, 2026-12-08): qualquer
+ * um consegue mandá-lo, e a Vercel não o remove de quem chama de fora. Antes de
+ * fechar, provado em produção: os jobs do pg_cron mandam o Bearer da cron_config
+ * (migration 20261208160000) e o Vercel Cron manda o Bearer do CRON_SECRET sozinho
+ * (`vercel crons run` deu 200 sem passar pelo header). Quem chega só com o header
+ * leva 401 e fica no log.
  */
 export function isAuthorizedCron(request: Request): boolean {
   const authHeader = request.headers.get("authorization");
@@ -91,11 +94,9 @@ export function isAuthorizedCron(request: Request): boolean {
     if (qual === "atual") return true;
   }
 
-  // Vercel Cron manda o Bearer sozinho (CRON_SECRET está setado no projeto). O
-  // x-vercel-cron sem Bearer válido é o caminho que qualquer um consegue usar.
   if (request.headers.get("x-vercel-cron")) {
-    console.warn(`[cron-auth] x-vercel-cron SEM Bearer válido (legado, a remover) ${rotulo(request)}`);
-    return true;
+    console.warn(`[cron-auth] x-vercel-cron SEM Bearer válido: recusado (H136) ${rotulo(request)}`);
+    return false;
   }
 
   if (!process.env.CRON_SECRET?.trim()) console.error("[cron-auth] CRON_SECRET env var não configurada");
