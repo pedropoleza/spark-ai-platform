@@ -5,7 +5,7 @@
  * Roda 1×/dia (ver vercel.json) e emite admin_signal por location que parou.
  * Read-only sobre os dados de operação: só ESCREVE em admin_signals.
  *
- * Segurança: `Authorization: Bearer <CRON_SECRET>` ou `x-vercel-cron: 1`.
+ * Segurança: `Authorization: Bearer <CRON_SECRET>` (o Vercel Cron manda sozinho; H136).
  */
 import { NextResponse } from "next/server";
 import { varrerContasMudas } from "@/lib/monitoring/vigia-contas-mudas";

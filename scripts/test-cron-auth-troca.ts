@@ -63,10 +63,11 @@ process.env.CRON_SECRET_PREVIOUS = NOVO;
 ok("PREVIOUS igual ao atual não vira 'anterior'", segredoQueBate(NOVO) === "atual");
 
 delete process.env.CRON_SECRET_PREVIOUS;
-console.log("x-vercel-cron (legado, a remover):");
+console.log("x-vercel-cron (fechado em 2026-12-08):");
 avisos.length = 0;
-ok("x-vercel-cron sem Bearer ainda passa (não derruba nada hoje)", isAuthorizedCron(req({ "x-vercel-cron": "1" })));
-ok("e fica registrado no log para a remoção", avisos.some((a) => a.includes("x-vercel-cron SEM Bearer")));
+ok("x-vercel-cron sem Bearer NÃO passa (qualquer um manda esse header)", !isAuthorizedCron(req({ "x-vercel-cron": "1" })));
+ok("e fica registrado no log", avisos.some((a) => a.includes("x-vercel-cron SEM Bearer")));
+ok("x-vercel-cron com Bearer errado NÃO passa", !isAuthorizedCron(req({ "x-vercel-cron": "1", authorization: "Bearer errado" })));
 avisos.length = 0;
 ok("x-vercel-cron COM Bearer válido passa sem aviso", isAuthorizedCron(req({ "x-vercel-cron": "1", authorization: `Bearer ${NOVO}` })) && avisos.length === 0);
 

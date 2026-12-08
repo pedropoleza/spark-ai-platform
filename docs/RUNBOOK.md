@@ -392,10 +392,10 @@ local): para aplicar env use `vercel redeploy <url do deploy de produção atual
 7. Apagar `CRON_SECRET_PREVIOUS` da Vercel, `vercel redeploy` de novo, e conferir
    que o antigo agora dá 401 e os crons seguem 200.
 
-Pendente (H136): o `x-vercel-cron` sem Bearer ainda é aceito e qualquer um consegue
-mandar esse header. Nenhum job do pg_cron depende mais dele; o log
-`[cron-auth] x-vercel-cron SEM Bearer válido` mostra quem ainda depende. Com o log
-zerado por 1 dia inteiro (cobre os 5 crons diários da Vercel), remover o aceite.
+O header `x-vercel-cron` sozinho NÃO autentica (fechado em 2026-12-08, H136): qualquer
+um consegue mandá-lo. Job novo do pg_cron usa o Bearer da `cron_config`; o Vercel Cron
+manda o Bearer do `CRON_SECRET` sozinho. Recusa fica no log como
+`[cron-auth] x-vercel-cron SEM Bearer válido: recusado`.
 
 ---
 

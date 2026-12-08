@@ -5,8 +5,8 @@
  * (1AM ET, configurado em vercel.json). Tokens duram 24h, refresh em
  * <24h mantém sempre válido.
  *
- * Segurança: requer header `Authorization: Bearer <CRON_SECRET>` ou
- * `x-vercel-cron: 1` (header automático do Vercel Cron).
+ * Segurança: requer header `Authorization: Bearer <CRON_SECRET>` (o Vercel Cron
+ * manda sozinho; o `x-vercel-cron` sozinho não vale desde o H136).
  *
  * Idempotente — pode rodar várias vezes sem problema (cada call dá novo
  * par access+refresh).

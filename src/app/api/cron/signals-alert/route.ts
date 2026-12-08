@@ -29,7 +29,7 @@ export const maxDuration = 30;
  * setando o secret — sem marcar nada como "alertado" antes da hora (o
  * backlog dispara quando o canal existir).
  *
- * Auth: `isAuthorizedCron` (header x-vercel-cron OU Bearer CRON_SECRET).
+ * Auth: `isAuthorizedCron` (Bearer CRON_SECRET; o x-vercel-cron sozinho não vale desde o H136).
  * Agendado por pg_cron a cada 5min (migration 00111).
  */
 
