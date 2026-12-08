@@ -219,6 +219,12 @@ import {
   etiquetaDaEntrada,
   loteTemMensagemDoLead,
 } from "@/lib/queue/entry-by-automation";
+import {
+  HOLD_REAVALIA_MS,
+  decidirEspera,
+  deveCalarConfirmacaoDaBoasVindas,
+  lerWelcomeFlow,
+} from "@/lib/queue/boas-vindas";
 import { agendaLiberadaPorEtiqueta, etiquetasDoContato } from "@/lib/queue/booking-tag-gate";
 import type { FollowUpConfig } from "@/types/agent";
 import type { DeactivationRule } from "@/types/agent";
@@ -1253,8 +1259,9 @@ async function processGroup(
   // dá folga pro evento do campo chegar antes da etiqueta sem errar.
   const etiquetaEntrada = etiquetaDaEntrada(config as { entry_by_automation_tag?: string | null });
   let etiquetasLidas: string[] | null | undefined;
-  const entradaValeAqui = async (): Promise<boolean> => {
-    if (!etiquetaEntrada) return true;
+  // Lê as etiquetas do contato UMA vez por turno (H111 e H135 usam a mesma leitura).
+  // null = não deu pra ler (quem chama decide pelo fail-open).
+  const lerEtiquetasDoContato = async (): Promise<string[] | null> => {
     if (etiquetasLidas === undefined) {
       etiquetasLidas = null;
       if (locationForBilling?.company_id) {
@@ -1264,10 +1271,15 @@ async function processGroup(
           }>(`/contacts/${group.contactId}`);
           etiquetasLidas = Array.isArray(r?.contact?.tags) ? r.contact!.tags! : [];
         } catch (err) {
-          log("warn", `entrada pela automação: não li as etiquetas de ${group.contactId} (a IA atende): ${err instanceof Error ? err.message : String(err)}`);
+          log("warn", `não li as etiquetas de ${group.contactId} (a IA atende): ${err instanceof Error ? err.message : String(err)}`);
         }
       }
     }
+    return etiquetasLidas;
+  };
+  const entradaValeAqui = async (): Promise<boolean> => {
+    if (!etiquetaEntrada) return true;
+    await lerEtiquetasDoContato();
     const vale = entradaVaiPelaAutomacao(etiquetaEntrada, etiquetasLidas);
     if (!vale) {
       const { error: logErr } = await supabase.from("execution_log").insert({
@@ -1445,6 +1457,115 @@ async function processGroup(
       await registrarEntradaSilenciada("mensagem");
       return;
     }
+  }
+
+  // H135 (Márcia, 08/12/2026): o roteiro de boas-vindas do workflow e a IA falavam
+  // juntos. Ver boas-vindas.ts. Os dois blocos são opt-in (`welcome_flow`) e rodam
+  // depois da entrada pela automação: a 1ª mensagem do lead continua sendo calada
+  // pelo H90 como sempre; aqui só chegam as respostas do lead.
+  const welcomeFlow = lerWelcomeFlow(config as { welcome_flow?: unknown });
+
+  // 1) Espera: enquanto o contato tem a etiqueta do roteiro, o turno volta pra fila.
+  // Turno proativo e "Ativar IA" manual nunca esperam (nem leem etiqueta à toa).
+  if (welcomeFlow.holdTag && !group.syntheticTrigger && !manuallyResumed) {
+    const maisAntigaDoLote = group.messages
+      .map((m) => m.received_at)
+      .filter((x): x is string => !!x)
+      .sort()[0];
+    const espera = decidirEspera({
+      holdTag: welcomeFlow.holdTag,
+      holdMaxMs: welcomeFlow.holdMaxMs,
+      etiquetasDoContato: await lerEtiquetasDoContato(),
+      maisAntigaRecebidaEm: maisAntigaDoLote,
+      agora: new Date(),
+      syntheticTrigger: !!group.syntheticTrigger,
+      manuallyResumed,
+    });
+    if (espera.segurar) {
+      const reavaliaEm = new Date(Date.now() + HOLD_REAVALIA_MS).toISOString();
+      const { error: holdErr } = await supabase
+        .from("message_queue")
+        .update({ status: "pending", process_after: reavaliaEm })
+        .in("id", group.messages.map((m) => m.id))
+        .eq("status", "processing");
+      if (holdErr) {
+        // Não conseguiu devolver pra fila: segue o turno (lead mudo é pior que
+        // resposta no meio do roteiro).
+        log("warn", `H135 espera da boas-vindas falhou ao devolver o lote, o turno segue: ${holdErr.message}`);
+      } else {
+        log("log", `H135 roteiro de boas-vindas saindo (etiqueta "${welcomeFlow.holdTag}"), turno reavaliado em ${reavaliaEm}`);
+        const { error: logErr } = await supabase.from("execution_log").insert({
+          agent_id: agent.id,
+          location_id: group.locationId,
+          contact_id: group.contactId,
+          conversation_id: group.conversationId,
+          action_type: "welcome_hold",
+          action_payload: { etiqueta: welcomeFlow.holdTag, esperou_s: Math.round(espera.esperouMs / 1000), reavalia_em: reavaliaEm, mensagens: group.messages.length },
+          success: true,
+        });
+        if (logErr) console.warn("[Processor] falha ao auditar H135 espera:", logErr.message);
+        return;
+      }
+    } else if (espera.motivo === "teto" || espera.motivo === "etiquetas_ilegiveis") {
+      log("warn", `H135 espera da boas-vindas encerrada (${espera.motivo}), a IA atende`);
+      const { error: logErr } = await supabase.from("execution_log").insert({
+        agent_id: agent.id,
+        location_id: group.locationId,
+        contact_id: group.contactId,
+        conversation_id: group.conversationId,
+        action_type: "welcome_hold_released",
+        action_payload: { motivo: espera.motivo, etiqueta: welcomeFlow.holdTag },
+        success: true,
+      });
+      if (logErr) console.warn("[Processor] falha ao auditar H135 liberação:", logErr.message);
+    }
+  }
+
+  // 2) Confirmação: o 1º turno da IA depois do roteiro, quando o lead só disse
+  // "ok"/"tá bom"/"sim", fica calado. O roteiro acabou de pedir os dados; responder
+  // é pedir de novo. A sequência de follow-up recomeça daqui (o inbound cancelaria
+  // a da entrada e quem disse "ok" e sumiu ficaria sem toque).
+  if (
+    deveCalarConfirmacaoDaBoasVindas({
+      silenceAck: welcomeFlow.silenceAck,
+      entryByAutomation: (config as { entry_by_automation?: boolean | null }).entry_by_automation === true,
+      syntheticTrigger: !!group.syntheticTrigger,
+      manuallyResumed,
+      entrySuppressedAt: (convState as { entry_suppressed_at?: string | null } | null)?.entry_suppressed_at,
+      iaJaFalou: conversationActive,
+      mensagens: group.messages,
+      ehCorpoSintetico: isReactiveTriggerBody,
+      agora: new Date(),
+    })
+  ) {
+    log("log", `H135 lead só confirmou o roteiro ("${group.aggregatedBody.slice(0, 60)}"), a IA não responde`);
+    const fuCfgAck = (config as { follow_up_config?: FollowUpConfig | null }).follow_up_config;
+    let followupsRecriados = false;
+    if (deveIniciarFollowUpsNaEntrada(fuCfgAck)) {
+      await scheduleFollowUps({
+        agentId: agent.id,
+        locationId: group.locationId,
+        contactId: group.contactId,
+        conversationId: group.conversationId || convState?.conversation_id || "",
+        followUpConfig: fuCfgAck,
+      });
+      followupsRecriados = true;
+    }
+    const { error: logErr } = await supabase.from("execution_log").insert({
+      agent_id: agent.id,
+      location_id: group.locationId,
+      contact_id: group.contactId,
+      conversation_id: group.conversationId,
+      action_type: "welcome_ack_silenced",
+      action_payload: {
+        body_preview: group.aggregatedBody.slice(0, 120),
+        mensagens: group.messages.length,
+        followups_recriados: followupsRecriados,
+      },
+      success: true,
+    });
+    if (logErr) console.warn("[Processor] falha ao auditar H135 confirmação:", logErr.message);
+    return;
   }
 
   // H61 (fix bug observado em prod 2026-08-01, caso Five Star/Marcia): a mensagem

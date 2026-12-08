@@ -141,6 +141,8 @@ export async function POST(request: NextRequest) {
     const out = { ...configSalva } as typeof configSalva & Record<string, unknown>;
     if (typeof o.custom_instructions === "string") out.custom_instructions = o.custom_instructions;
     if (typeof o.conversation_examples === "string") out.conversation_examples = o.conversation_examples;
+    // H135: o roteiro da Márcia mora no override de prompt; testar sem gravar.
+    if (typeof o.system_prompt_override === "string") out.system_prompt_override = o.system_prompt_override;
     if (o.personality && typeof o.personality === "object") {
       out.personality = { ...((configSalva.personality as Record<string, unknown>) || {}), ...(o.personality as Record<string, unknown>) } as typeof configSalva.personality;
     }
