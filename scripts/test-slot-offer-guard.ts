@@ -3,7 +3,7 @@
  * Casos reais da Alves Cury (03/11/2026, Izolismaria, agenda TqJj9 da Bruna).
  * Rodar: npx tsx scripts/test-slot-offer-guard.ts
  */
-import { conferirOfertasDeHorario, ofertaDeterministica } from "@/lib/queue/slot-offer-guard";
+import { conferirOfertasDeHorario, lerDias, ofertaDeterministica } from "@/lib/queue/slot-offer-guard";
 import {
   detectarFusoNoTexto,
   diferencaMinutos,
@@ -140,6 +140,16 @@ console.log("\n10) Estado coletado");
   ok("'Califórnia' → PT", fusoDoEstado("Califórnia")?.tz === "America/Los_Angeles");
   ok("'CT' no campo de estado → Connecticut (ET)", fusoDoEstado("CT")?.tz === ET);
   ok("ET → CT em novembro = -60 min", diferencaMinutos(ET, CT, AGORA) === -60, diferencaMinutos(ET, CT, AGORA));
+}
+
+console.log("\nData americana no histórico (date_format_us, Erivan 15/12/2026)");
+{
+  const d = (t: string) => lerDias(t)[0]?.data;
+  ok("'terça, 12/22' é 22 de dezembro", JSON.stringify(d("terça, 12/22")) === JSON.stringify({ d: 22, m: 12 }), d("terça, 12/22"));
+  ok("'quinta, 12/17' é 17 de dezembro", JSON.stringify(d("quinta, 12/17")) === JSON.stringify({ d: 17, m: 12 }), d("quinta, 12/17"));
+  ok("'05/11' segue dia/mês", JSON.stringify(d("dia 05/11")) === JSON.stringify({ d: 5, m: 11 }), d("dia 05/11"));
+  ok("'12/05' ambíguo segue dia/mês", JSON.stringify(d("dia 12/05")) === JSON.stringify({ d: 12, m: 5 }), d("dia 12/05"));
+  ok("'31/12' segue dia/mês", JSON.stringify(d("dia 31/12")) === JSON.stringify({ d: 31, m: 12 }), d("dia 31/12"));
 }
 
 console.log(`\n${pass} ok · ${fail} falhas`);

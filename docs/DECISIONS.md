@@ -1473,3 +1473,31 @@ aceito (número final 7077) e e-mail aceito pelo Resend (remetente `alertas@spar
 **Observação do dia:** depois das 13h UTC os timeouts de 5 s do pg_net subiram de ~6% para ~13%.
 Do lado da Vercel tudo deu 200; o `process-batch` passou de mediana 1,1 s (07/12) para 7,4 s
 (08/12) no mesmo horário. É o lote de IA demorando mais, não a autenticação. Vale olhar.
+
+## H139 (2026-12-16): escolher o horário oferecido não é ausência, e a data americana do histórico
+
+**Caso (Alves Cury, 15/12, 22h12 ET, print do Marcos):** a IA ofereceu "segunda, 12/21, às 2 da
+tarde ET ou terça, 12/22, às 7 da noite ET". O lead respondeu "Segunda, 12/21, às 2 da tarde
+porque estarei de férias". O `lead_absence` leu as férias como viagem no dia
+(`viagem_no_dia`) e tirou os 18 horários da segunda. A escolha virou oferta inválida no
+`agenda_guard`, que refez, insistiu e trocou pela oferta determinística. Resultado: a IA não
+marcou e mandou duas ofertas seguidas, a determinística e a do modelo.
+
+**Três defeitos, três correções:**
+1. **Escolha:** dia que a gente acabou de oferecer, dito com a hora logo depois ("às 2",
+   "2pm") e sem negação, é a escolha do lead (`COM_HORA` em `ausencia-lead.ts`). Ele não vira
+   ausência nem pergunta de volta da viagem. As férias explicam por que ele pode.
+   - Recusa com viagem continua valendo: "segunda não dá porque vou viajar" e "não consigo
+     segunda às 2 porque estarei viajando".
+   - Dia não oferecido com viagem também continua valendo.
+2. **Data americana:** as mensagens enviadas com `date_format_us` voltam no histórico como
+   mês/dia. O `lerDias` lia "12/22" como dia 12 do mês 22, descartava a data e ficava só com
+   "terça", que caía no dia de HOJE. Agora lê mês/dia quando não há ambiguidade (segundo
+   número maior que 12). Com os dois números até 12, a leitura segue dia/mês.
+3. **Duas ofertas:** se, depois de refazer, a oferta inválida persiste e outra bolha do turno
+   já oferece dia e hora, a frase inválida sai e a determinística não entra por cima. Sem outra
+   oferta no turno, a determinística segue entrando como antes.
+
+**Testes:** 14 casos novos em `test-h128-ausencia.ts`, `test-slot-offer-guard.ts` e
+`test-h114-h115-alves.ts`. Os 6 scripts das guardas de agenda passam (472 conferências). Sem
+a correção, 6 dos novos falham.

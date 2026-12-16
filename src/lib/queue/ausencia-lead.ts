@@ -272,6 +272,13 @@ const SO_DEPOIS_DAS = /\b(?:so|somente|apenas)\b[^.!?\n]{0,30}\b(?:depois|apos|a
 /** Ele está PEDINDO esse dia: "poderia remarcar para a próxima terça". */
 const PEDE_O_DIA =
   /(?<!\b(?:posso|consigo|poder|conseguir|conseguirei|poderei)\s)\b(?:re ?marc\w+|re ?agend\w+|agendar|marcar|mudar|passar|deix(?:ar|a|e)|pode ser|podemos|poderia|podia|prefiro|seria melhor|melhor|talvez|tem outr\w+|outros horarios|como)\b[^⟦]{0,22}$/;
+/**
+ * A hora logo depois do dia ("⟦a⟧, ⟦b⟧, as 2 da tarde", "⟦a⟧ 7pm"). Dia que a gente acabou
+ * de oferecer, dito com a hora, é a escolha do lead (Erivan, Alves Cury, 15/12/2026:
+ * "Segunda, 12/21, às 2 da tarde porque estarei de férias" tirou a segunda da agenda e a IA,
+ * em vez de marcar, ofereceu outros horários). As férias explicam por que ele pode.
+ */
+const COM_HORA = /^(?:[\s,]*(?:dia\s+)?⟦[a-z]⟧)*[\s,]*(?:(?:as|pelas|a partir das|depois das)\s+\d{1,2}\b|\d{1,2}(?::\d{2})?\s*(?:am|pm|h)\b)/;
 const SIM_DEPOIS = /^\s*(?:a (?:noite|tarde|manha)|de (?:manha|tarde|noite)|pela manha)?\s*(?:,\s*)?(?:eu\s+|ai\s+|ja\s+)?(?:sim|pode|posso|consigo|da certo|serve|funciona|ok|estou livre|tenho (?:disponibilidade|horario|tempo))\b/;
 
 const D = "⟦([a-z])⟧";
@@ -344,6 +351,8 @@ function lerMensagem(bruto: string, d0: Dia, em: string, oferecidos: readonly Di
   /** A recusa vale para a frase dela; a viagem, para a mensagem. */
   const foraNaFrase = (l: string) => viaja || (NEGA.test(fraseDe(l)) && !OUTRO_ASSUNTO.test(fraseDe(l)));
   const possiveis: LeituraDaMensagem["possiveis"] = [];
+  /** Ele escolheu um horário que a gente ofereceu: a viagem citada não vira pergunta de volta. */
+  let escolheuOferecido = false;
   /** O dia (ou a lista) que ele deixou de fora da recusa. */
   const excetuar = (trecho: string) => {
     for (const x of trecho.matchAll(RE_MARCA)) {
@@ -426,7 +435,9 @@ function lerMensagem(bruto: string, d0: Dia, em: string, oferecidos: readonly Di
       const ini = x.index!;
       const fim = ini + x[0].length;
       const antes = o.slice(Math.max(0, ini - 40), ini);
-      const pediu = SIM_DEPOIS.test(o.slice(ini + 3, ini + 45)) || PEDE_O_DIA.test(antes);
+      const escolheu = !neg && (e.tipo === "dia" || e.tipo === "nome") && oferecidos.includes(primeiro(e, d0)) && COM_HORA.test(o.slice(fim));
+      if (escolheu) escolheuOferecido = true;
+      const pediu = escolheu || SIM_DEPOIS.test(o.slice(ini + 3, ini + 45)) || PEDE_O_DIA.test(antes);
       // a pista tem que estar perto do dia e sem outra ideia no meio ("amanhã à noite, que hoje não consigo")
       const perto = (c: RegExpExecArray | null): string | null => {
         if (!c) return null;
@@ -459,7 +470,7 @@ function lerMensagem(bruto: string, d0: Dia, em: string, oferecidos: readonly Di
     (nega || viaja || OCUPADO_NELES.test(t) || /\bnenhum/.test(fraseDosDias)) &&
     (oferecidos.length > 1 || /\b(?:dias?|datas?)\b/.test(fraseDosDias));
   if (recusaOferecidos) for (const o of oferecidos.slice(0, 4)) guardar(o, o, "dias_oferecidos", []);
-  return { ausencias, possiveis, viagemSemData: ausencias.length === 0 && viaja && VIAJANDO_AGORA.test(t) };
+  return { ausencias, possiveis, viagemSemData: ausencias.length === 0 && viaja && !escolheuOferecido && VIAJANDO_AGORA.test(t) };
 }
 
 // ---------------------------------------------------------------------------

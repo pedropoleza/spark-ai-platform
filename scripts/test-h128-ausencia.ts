@@ -332,6 +332,29 @@ async function main() {
     ok("nada dito: prompt igual ao de sempre", ctx({ availableSlots: "Monday: 2 PM", ausenciaLead: { rotulo: null, semVolta: false } }) === ctx({ availableSlots: "Monday: 2 PM" }));
   }
 
+  console.log("\n12) Escolheu o horário que a gente ofereceu (Erivan, Alves Cury, 15/12/2026)");
+  {
+    // Como saiu do histórico: a conta manda data americana (date_format_us).
+    const OFERTA_US = [
+      nos("Sem problema! Na semana que vem tem segunda, 12/21, às 2 da tarde ET ou terça, 12/22, às 7 da noite ET.", "2026-12-16T03:10:27Z"),
+      nos("Qual funciona melhor para você?", "2026-12-16T03:10:28Z"),
+    ];
+    const EM_E = "2026-12-16T03:12:40Z";
+    const leE = (texto: string) => {
+      const a = lerAusencias([...OFERTA_US, lead(texto, EM_E)], ET, new Date(EM_E));
+      return { rotulo: rotuloDasAusencias(a.ausencias, ET, new Date(EM_E)), semVolta: a.semVolta };
+    };
+    const erivan = leE("Segunda, 12/21, às 2 da tarde porque estarei de férias");
+    ok("🔴 a segunda que ele escolheu continua na agenda, e as férias não viram pergunta de volta", erivan.rotulo === "" && !erivan.semVolta, erivan);
+    eq("escolha com a hora em PM", leE("Segunda 12/21 2pm, vou estar de férias").rotulo, "");
+    eq("dia de fora + o outro que ele escolheu: só a segunda sai", leE("Segunda, 12/21 estarei viajando, terça às 7 pode").rotulo, "segunda-feira, 21 de dezembro");
+    eq("recusa com viagem segue valendo", leE("Segunda não dá porque vou viajar").rotulo, "segunda-feira, 21 de dezembro");
+    eq("dia com a hora, mas negado, não vira escolha", leE("Não consigo segunda às 2 porque estarei viajando").rotulo, "segunda-feira, 21 de dezembro");
+    eq("dia que NÃO oferecemos, com viagem, segue valendo", leE("Quarta às 3 estarei viajando").rotulo, "quarta-feira, 16 de dezembro");
+    const dias = diasQueOferecemos("segunda, 12/21, às 2 da tarde ET ou terça, 12/22, às 7 da noite ET", Math.round(Date.UTC(2026, 11, 15) / 86_400_000));
+    ok("a oferta em data americana lê 21 e 22 de dezembro (a terça não vira a de hoje)", dias.length === 2 && dias.every((d) => [Date.UTC(2026, 11, 21), Date.UTC(2026, 11, 22)].includes(d * 86_400_000)), dias);
+  }
+
   console.log(`\n${pass} ok · ${fail} falhas`);
   process.exit(fail > 0 ? 1 : 0);
 }

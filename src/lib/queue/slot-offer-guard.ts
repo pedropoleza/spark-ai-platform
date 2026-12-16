@@ -137,8 +137,12 @@ export function lerDias(frase: string): MencaoDia[] {
     let dataInicio = -1;
     let dataFim = -1;
     const dd = numerica.dd ?? extenso.dd;
-    const d = dd ? parseInt(dd, 10) : 0;
-    const mo = numerica.mm ? parseInt(numerica.mm, 10) : extenso.mes ? numeroDoMes(extenso.mes) ?? 0 : 0;
+    let d = dd ? parseInt(dd, 10) : 0;
+    let mo = numerica.mm ? parseInt(numerica.mm, 10) : extenso.mes ? numeroDoMes(extenso.mes) ?? 0 : 0;
+    // "terça, 12/22": as mensagens já enviadas pela conta com data americana (date_format_us)
+    // voltam no histórico como mês/dia. Sem ambiguidade quando o segundo número passa de 12;
+    // sem isto "12/22" caía e a terça virava a de HOJE (Erivan, Alves Cury, 15/12/2026).
+    if (numerica.dd && numerica.mm && mo > 12 && mo <= 31 && d >= 1 && d <= 12) [d, mo] = [mo, d];
     if (dd && d >= 1 && d <= 31 && mo >= 1 && mo <= 12) {
       data = { d, m: mo };
       // a data é a última coisa da menção (fora um parêntese): vai do dia até o fim

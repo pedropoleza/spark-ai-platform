@@ -203,6 +203,26 @@ async function main() {
     ok("sem fuso do lead: igual a antes (rótulo ET)", semFuso.changed && semFuso.messages[0].includes("às 3 da tarde, horário do leste"), semFuso.messages);
   }
 
+  console.log("\n6) Insistiu numa oferta inválida e a outra bolha já oferece (Erivan, 15/12/2026)");
+  {
+    const AG = new Date("2026-11-04T01:40:00Z");
+    const SL = ["2026-11-05T20:00:00-05:00", "2026-11-06T14:00:00-05:00", "2026-11-06T15:00:00-05:00", "2026-11-09T20:00:00-05:00"];
+    const rr = (message: string[]): AIResponse => ({ message, should_send_message: true, actions: [], internal_notes: "", collected_data: {}, conversation_status: "active" });
+    const ruim = ["Tenho segunda-feira, 09/11, às 2 da tarde ET.", "Ou sexta-feira, 06/11, às 2 da tarde ET. Qual prefere?"];
+    const r = await aplicarGuardasDeAgenda({
+      resposta: rr(ruim), slotsIso: SL, fusoLista: ET, fusoLead: null, mensagemDoLead: "", pularOferta: false, agora: AG,
+      regenerar: async () => rr(ruim),
+    });
+    const m = r.resposta.message as string[];
+    ok("🔴 sai só a oferta válida, sem a determinística por cima", r.ofertaSubstituida && m.length === 1 && m[0] === ruim[1], m);
+    const r2 = await aplicarGuardasDeAgenda({
+      resposta: rr(["Oi!", "Tenho segunda-feira, 09/11, às 2 da tarde ET. Pode ser?"]), slotsIso: SL, fusoLista: ET, fusoLead: null, mensagemDoLead: "", pularOferta: false, agora: AG,
+      regenerar: async () => rr(["Oi!", "Tenho segunda-feira, 09/11, às 2 da tarde ET. Pode ser?"]),
+    });
+    const m2 = r2.resposta.message as string[];
+    ok("sem outra oferta no turno, a determinística segue entrando", r2.ofertaSubstituida && m2[0] === "Oi!" && /^Tenho /.test(m2[1] ?? "") && !m2[1].includes("09/11, às 2"), m2);
+  }
+
   console.log(`\n${pass} ok · ${fail} falhas`);
   process.exit(fail > 0 ? 1 : 0);
 }
