@@ -429,12 +429,17 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
             preferirTardeNoite: input.preferirTardeNoite,
           })
         : null;
+    // Outra bolha do turno já oferece horário que existe: a frase inválida sai e a
+    // determinística não entra por cima (Erivan, Alves Cury, 15/12/2026: saíram duas
+    // ofertas seguidas, a determinística e a do modelo).
+    const outraOferece = msgs.some((b, i) => !ruins.has(i) && lerDias(b).length > 0 && lerHoras(b).length > 0);
+    const usarOferta = oferta && !outraOferece ? oferta : null;
     const novas: string[] = [];
     let ofertaPosta = false;
     msgs.forEach((b, i) => {
       if (!ruins.has(i)) return novas.push(b);
-      if (oferta) {
-        if (!ofertaPosta) novas.push(oferta);
+      if (usarOferta) {
+        if (!ofertaPosta) novas.push(usarOferta);
         ofertaPosta = true;
         return;
       }
@@ -449,7 +454,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
     }
     resposta.message = novas.length > 0 ? novas : msgs;
     ofertaSubstituida = true;
-    notas.push(`oferta inválida mantida após refazer: ${oferta ? "trocada pela oferta determinística" : "frase com horário removida"}`);
+    notas.push(`oferta inválida mantida após refazer: ${usarOferta ? "trocada pela oferta determinística" : "frase com horário removida"}`);
     // oferta inventada + agendamento no mesmo turno: o slot-guard do executor decide o agendamento.
   }
   if (diag.fusoErrado) {
