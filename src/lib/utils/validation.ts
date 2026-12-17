@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CUSTOM_INSTRUCTIONS_CAP, CONVERSATION_EXAMPLES_CAP } from "@/lib/ai/prompt-caps";
+import { ANTECEDENCIA_MAXIMA_MIN } from "@/lib/queue/quanto-antes";
 
 // SSO
 // company_id é OPCIONAL (Pedro 2026-06-02 — fix custom menu link tela branca):
@@ -205,6 +206,8 @@ export const updateAgentConfigSchema = z.object({
   debounce_seconds: z.number().min(5).max(60).nullable().optional(),
   // H80: janela de free-slots por agente (dias). Máx 31 = limite do free-slots do Spark Leads.
   slot_window_days: z.number().int().min(1).max(31).nullable().optional(),
+  // H140: antecedência mínima dos horários oferecidos (minutos). NULL = sem corte.
+  slot_min_notice_minutes: z.number().int().min(0).max(ANTECEDENCIA_MAXIMA_MIN).nullable().optional(),
   max_messages_per_conversation: z.number().min(10).max(200).nullable().optional(),
   working_hours: workingHoursSchema.nullable().optional(),
   follow_up_config: followUpConfigSchema.nullable().optional(),
@@ -228,6 +231,8 @@ export const updateAgentConfigSchema = z.object({
     // Se for re-introduzir, plumbar em sales-prompt-builder.buildBookingSection.
     confirm_before_booking: z.boolean().optional(),
     auto_detect_from_state: z.boolean().optional(),
+    // H140: sem isto o z.object() tira a chave e um save do painel desligaria o fuso no contato.
+    sync_contact_timezone: z.boolean().optional(),
   }).nullable().optional(),
   // F37 (Pedro 2026-05-29): Lead awareness + handoff inteligente.
   lead_history_config: z

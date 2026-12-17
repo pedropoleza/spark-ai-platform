@@ -1501,3 +1501,45 @@ marcou e mandou duas ofertas seguidas, a determinística e a do modelo.
 **Testes:** 14 casos novos em `test-h128-ausencia.ts`, `test-slot-offer-guard.ts` e
 `test-h114-h115-alves.ts`. Os 6 scripts das guardas de agenda passam (472 conferências). Sem
 a correção, 6 dos novos falham.
+
+## H140 (2026-12-17): reunião o quanto antes, com 2 horas de antecedência, e o fuso do lead no contato
+
+**Pedido (Pedro, 17/12, para as duas IAs da Alves Cury):** "ela dá preferência para horários o
+quanto antes na agenda dele. Pode botar um buffer de 2 horas e para ela começar a oferecer
+reuniões depois de 2 horas e também, depois de perguntar o estado, atualizar o time zone para a
+mensagem ir correto".
+
+**Medido antes:**
+- Com horário livre no mesmo dia, a IA oferecia de 1 a 6 dias à frente: o prompt pedia só "2
+  opções ESPAÇADAS". As poucas ofertas do mesmo dia saíam com 1h12 a 1h29, porque o calendário
+  do cliente aceita agendamento a partir de 1 hora.
+- A confirmação e os lembretes são do workflow do cliente, que escreve a hora no fuso gravado no
+  CONTATO. Contato sem fuso recebe a hora de ET; com fuso, o mesmo workflow já escreve "no seu
+  fuso horário!". A IA sabia o estado e não gravava o fuso.
+
+**Decisões (tudo por agente, desligado por padrão):**
+1. **`slot_min_notice_minutes`**: o turno não enxerga horário antes de agora + N minutos. Mora no
+   agente e não no calendário, que também é a página pública e a tela de quem marca à mão. O
+   horário que já oferecemos continua valendo (`horariosJaOferecidos`): "hoje às 2" oferecido às
+   11h50 e aceito às 12h10 não pode ser recusado por nós.
+2. **`preferred_time_slot = "soonest"`**: quem escolhe as 2 opções é o código
+   (`opcoesMaisProximas`): a primeira é a mais próxima; a segunda é a mais próxima do outro turno
+   do dia (de dia e à noite, divisa às 18h), para servir a quem trabalha. O modelo recebe as duas
+   prontas e só sai delas quando o lead disse um dia, um período ou um limite.
+   - Nunca antes das 9h no relógio do LEAD, a não ser que ele peça: 9h em ET é 6h na Califórnia.
+   - Deixa de valer o "só tarde ou noite": manhã entra quando é a mais próxima.
+3. **`timezone_config.sync_contact_timezone`**: conhecido o estado, o fuso vai para o contato
+   (`PUT /contacts {timezone}`) ANTES do agendamento, porque a confirmação nasce dele. O contato
+   fica com o fuso em que a IA fala com o lead.
+   - Estado de dois fusos (Flórida, Texas, Tennessee...): se o cadastro já tem o segundo fuso de
+     lá, ele vale (Pensacola é CT).
+   - "AL", "MT" e "MS" do formulário são de estado do Brasil e não decidem; ditas pelo lead, valem.
+   - Lugar citado de passagem só grava no turno que agenda.
+   - Se a equipe trocar o fuso depois da IA, a troca fica. Falha na gravação não derruba o turno
+     (`execution_log.contact_timezone_synced`).
+
+**Junto:** El Paso passou para o fuso da montanha (era CT para todos os agentes), e o laboratório
+guarda o texto que mostrou: em produção o histórico que a IA relê é o que saiu ("hoje, 12/17").
+
+**Testes:** `scripts/test-h140-quanto-antes.ts` (71). `config_override` do laboratório aceita as 3
+chaves, para medir antes de ligar.

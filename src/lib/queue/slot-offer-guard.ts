@@ -24,6 +24,8 @@
 import { parseWeekdayPt } from "@/lib/account-assistant/weekday-guard";
 import { DATA_EXTENSO_SRC, diaEMes, mascararDatas, numeroDoMes } from "@/lib/queue/datas-lead";
 import { rotuloDoSlot } from "@/lib/queue/lead-day-guard";
+import type { FalaAnterior } from "@/lib/queue/escolha-de-horario";
+import { opcoesMaisProximas } from "@/lib/queue/quanto-antes";
 import { detectarFusoNoTexto, diferencaMinutos, horaFalada, horaEmIngles, horaMinutoNoFuso, mesmoFuso, siglaDoFuso } from "@/lib/queue/lead-timezone";
 
 interface Ymd {
@@ -348,43 +350,87 @@ export function conferirOfertasDeHorario(
 }
 
 /**
+ * O horário como se fala com o lead: "quinta-feira, 17 de dezembro, às 5 da tarde ET" ou,
+ * em outro fuso, "quinta-feira, 17 de dezembro, às 4 da tarde no seu horário (5 PM ET)".
+ */
+export function falarHorario(iso: string, fusoLista: string, fusoLead?: string | null): string {
+  if (fusoLead && !mesmoFuso(fusoLead, fusoLista, new Date(iso))) {
+    const local = rotuloDoSlot(iso, fusoLead);
+    const hm = horaMinutoNoFuso(iso, fusoLista);
+    if (local && hm) return `${local} no seu horário (${horaEmIngles(hm.h, hm.min)} ${siglaDoFuso(fusoLista)})`;
+  }
+  const r = rotuloDoSlot(iso, fusoLista);
+  return r ? `${r} ${siglaDoFuso(fusoLista)}` : "";
+}
+
+/**
  * Oferta determinística de 2 horários reais, espaçados (dias diferentes quando
  * dá), para quando a IA insiste em horário que não existe. Prefere tarde/noite
- * se `preferirTardeNoite`. Fala no fuso do lead quando ele é conhecido e
- * diferente do da lista: "quinta-feira, 5 de novembro, às 1 da tarde no seu horário (2 PM ET)".
+ * se `preferirTardeNoite`; com `quantoAntes` (H140) são as 2 opções mais próximas.
+ * Fala no fuso do lead quando ele é conhecido e diferente do da lista:
+ * "quinta-feira, 5 de novembro, às 1 da tarde no seu horário (2 PM ET)".
  */
 export function ofertaDeterministica(
   slotsIso: readonly string[],
   fusoLista: string,
-  opts: { fusoLead?: string | null; agora?: Date; preferirTardeNoite?: boolean } = {},
+  opts: { fusoLead?: string | null; agora?: Date; preferirTardeNoite?: boolean; quantoAntes?: { antecedenciaMin: number } | null } = {},
 ): string | null {
   const agora = opts.agora ?? new Date();
   const futuros = slotsIso
     .filter((s) => Date.parse(s) > agora.getTime() + 2 * 3600_000)
     .sort((a, b) => Date.parse(a) - Date.parse(b));
-  if (futuros.length === 0) return null;
-  const tardeNoite = (iso: string) => (horaMinutoNoFuso(iso, fusoLista)?.h ?? 0) >= 13;
-  const pool = opts.preferirTardeNoite && futuros.some(tardeNoite) ? futuros.filter(tardeNoite) : futuros;
-  const primeiro = pool[0];
-  const diaDe = (iso: string) => {
-    const y = ymdNoFuso(new Date(iso), fusoLista);
-    return `${y.y}-${y.m}-${y.d}`;
-  };
-  const segundo = pool.find((s) => diaDe(s) !== diaDe(primeiro)) ?? pool.find((s) => Date.parse(s) - Date.parse(primeiro) >= 2 * 3600_000);
-  const fala = (iso: string): string => {
-    const fusoLead = opts.fusoLead;
-    if (fusoLead && !mesmoFuso(fusoLead, fusoLista, new Date(iso))) {
-      const local = rotuloDoSlot(iso, fusoLead);
-      const hm = horaMinutoNoFuso(iso, fusoLista);
-      if (local && hm) return `${local} no seu horário (${horaEmIngles(hm.h, hm.min)} ${siglaDoFuso(fusoLista)})`;
-    }
-    const r = rotuloDoSlot(iso, fusoLista);
-    return r ? `${r} ${siglaDoFuso(fusoLista)}` : "";
-  };
-  const a = fala(primeiro);
-  const b = segundo ? fala(segundo) : "";
+  let primeiro: string | undefined;
+  let segundo: string | null | undefined;
+  if (opts.quantoAntes) {
+    const o = opcoesMaisProximas(slotsIso, opts.fusoLead ?? fusoLista, { agora, antecedenciaMin: opts.quantoAntes.antecedenciaMin });
+    primeiro = o?.primeira;
+    segundo = o?.segunda;
+  } else {
+    const tardeNoite = (iso: string) => (horaMinutoNoFuso(iso, fusoLista)?.h ?? 0) >= 13;
+    const pool = opts.preferirTardeNoite && futuros.some(tardeNoite) ? futuros.filter(tardeNoite) : futuros;
+    const diaDe = (iso: string) => {
+      const y = ymdNoFuso(new Date(iso), fusoLista);
+      return `${y.y}-${y.m}-${y.d}`;
+    };
+    primeiro = pool[0];
+    segundo = pool.find((s) => diaDe(s) !== diaDe(pool[0])) ?? pool.find((s) => Date.parse(s) - Date.parse(pool[0]) >= 2 * 3600_000);
+  }
+  if (!primeiro) return null;
+  const a = falarHorario(primeiro, fusoLista, opts.fusoLead);
+  const b = segundo ? falarHorario(segundo, fusoLista, opts.fusoLead) : "";
   if (!a) return null;
   return b ? `Tenho ${a} ou ${b}. Qual fica melhor para você?` : `Tenho ${a}. Fica bom para você?`;
+}
+
+/** As opções mais próximas (H140) como se fala com o lead, para o contexto do modelo. */
+export function opcoesFaladas(
+  slotsIso: readonly string[],
+  fusoLista: string,
+  fusoLead: string | null,
+  opts: { agora: Date; antecedenciaMin: number },
+): string[] {
+  const o = opcoesMaisProximas(slotsIso, fusoLead ?? fusoLista, opts);
+  return o ? [o.primeira, o.segunda].flatMap((s) => (s ? [falarHorario(s, fusoLista, fusoLead)] : [])).filter(Boolean) : [];
+}
+
+/**
+ * Horários reais que a gente já ofereceu ao lead nas falas anteriores (H140). Cada fala é
+ * lida no dia em que saiu, para "hoje" e "amanhã" dela caírem na data certa.
+ * `ler` desfaz o formato de saída da conta (mês/dia) antes da leitura.
+ */
+export function horariosJaOferecidos(
+  falas: readonly FalaAnterior[],
+  slotsIso: readonly string[],
+  fusoLista: string,
+  opts: { fusoLead?: string | null; agora?: Date; ler?: (texto: string) => string } = {},
+): string[] {
+  const achados = new Set<string>();
+  for (const f of falas) {
+    const em = f.em && !isNaN(Date.parse(f.em)) ? new Date(f.em) : (opts.agora ?? new Date());
+    const texto = opts.ler ? opts.ler(f.texto) : f.texto;
+    for (const iso of conferirOfertasDeHorario([texto], slotsIso, fusoLista, { fusoLead: opts.fusoLead, agora: em }).validas) achados.add(iso);
+  }
+  return [...achados];
 }
 
 export { horaFalada };

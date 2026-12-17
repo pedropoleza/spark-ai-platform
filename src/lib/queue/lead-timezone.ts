@@ -103,7 +103,9 @@ const CIDADES: Array<[RegExp, string, string]> = [
   [/\b(philadelphia|filadelfia|pittsburgh)\b/, ET, "Pennsylvania"],
   [/\b(baltimore)\b/, ET, "Maryland"],
   [/\b(danbury|bridgeport|stamford|hartford)\b/, ET, "Connecticut"],
-  [/\b(austin|houston|dallas|san antonio|fort worth|plano|frisco|katy|sugar land|irving|arlington,? tx|el paso)\b/, CT, "Texas"],
+  [/\b(austin|houston|dallas|san antonio|fort worth|plano|frisco|katy|sugar land|irving|arlington,? tx)\b/, CT, "Texas"],
+  // El Paso é o canto do Texas no fuso da montanha.
+  [/\b(el paso)\b/, MT, "Texas"],
   [/\b(chicago)\b/, CT, "Illinois"],
   [/\b(nashville|memphis)\b/, CT, "Tennessee"],
   [/\b(new orleans|nova orleans)\b/, CT, "Louisiana"],
@@ -229,6 +231,33 @@ export function fusoDoEstado(estado: string | null | undefined): FusoDetectado |
   return null;
 }
 
+/**
+ * Estados com dois fusos: além do principal (o que `fusoDoEstado` devolve), o outro que
+ * também existe lá (Pensacola, Knoxville, o oeste do Kansas...). Chave = `origem` do
+ * estado, por sigla e por nome. Cidade reconhecida já resolve sozinha e não passa por aqui.
+ */
+const SEGUNDO_FUSO_DO_ESTADO: Record<string, string> = {
+  FL: CT, Florida: CT, MI: CT, Michigan: CT, IN: CT, Indiana: CT, KY: CT, Kentucky: CT,
+  TN: ET, Tennessee: ET,
+  TX: MT, Texas: MT, KS: MT, Kansas: MT, NE: MT, Nebraska: MT, ND: MT, "North Dakota": MT, SD: MT, "South Dakota": MT,
+  ID: PT, Idaho: PT, OR: MT, Oregon: MT,
+};
+
+/**
+ * Fuso do estado, respeitando o cadastro do contato quando os dois podem ser verdade (H140).
+ * O fuso do cadastro vem do navegador do lead ou da equipe: num estado de dois fusos ele
+ * sabe mais do que o nome do estado. Fora disso, vale o estado que o lead disse.
+ */
+export function fusoDoEstadoComCadastro(
+  estado: string | null | undefined,
+  fusoDoCadastro: string | null | undefined,
+): FusoDetectado | null {
+  const det = fusoDoEstado(estado);
+  if (!det || !fusoDoCadastro) return det;
+  const segundo = SEGUNDO_FUSO_DO_ESTADO[det.origem];
+  return segundo && mesmoRelogioOAnoTodo(fusoDoCadastro, segundo) ? { tz: segundo, origem: det.origem } : det;
+}
+
 /** Rótulo curto que a IA fala: ET, CT, MT, PT, AZ. */
 export function siglaDoFuso(tz: string): string {
   if (tz === ET || tz === "America/Detroit" || tz === "America/Indiana/Indianapolis") return "ET";
@@ -262,6 +291,18 @@ export function diferencaMinutos(tzA: string, tzB: string, instante: Date = new 
 /** Mesmo fuso para efeitos de conversa (offset igual agora). */
 export function mesmoFuso(tzA: string, tzB: string, instante: Date = new Date()): boolean {
   return diferencaMinutos(tzA, tzB, instante) === 0;
+}
+
+/**
+ * Os dois fusos marcam a mesma hora o ano inteiro? "US/Central" e "America/Chicago" sim;
+ * Arizona e Colorado não (o Arizona não tem horário de verão). Nome inválido = não.
+ */
+export function mesmoRelogioOAnoTodo(tzA: string, tzB: string, ano: number = new Date().getUTCFullYear()): boolean {
+  try {
+    return [0, 6].every((mes) => diferencaMinutos(tzA, tzB, new Date(Date.UTC(ano, mes, 15, 12))) === 0);
+  } catch {
+    return false;
+  }
 }
 
 /** Hora e minuto de um instante ISO num fuso. */

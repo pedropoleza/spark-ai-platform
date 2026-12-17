@@ -4,6 +4,19 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-17] Alves Cury: reunião o quanto antes e o fuso do lead no contato (H140)
+
+### Added
+- **Antecedência mínima por agente** (`slot_min_notice_minutes`): a IA não enxerga horário antes de agora + N
+  minutos; o que ela já ofereceu continua valendo. Migration `20261217192713`.
+- **Horário preferido "O quanto antes"** (`preferred_time_slot = "soonest"`): o código escolhe as 2 opções mais
+  próximas, nunca antes das 9h no relógio do lead.
+- **Fuso do lead gravado no contato** (`timezone_config.sync_contact_timezone`): a confirmação e os lembretes do
+  workflow do cliente saem na hora do lead.
+
+### Fixed
+- El Paso é fuso da montanha, não central.
+
 ## [2026-12-08] Márcia: boas-vindas novas sem a IA falando junto (H135)
 
 ### Fixed

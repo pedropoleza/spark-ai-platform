@@ -41,6 +41,7 @@ import {
   siglaDoFuso,
 } from "@/lib/queue/lead-timezone";
 import { rotuloDoSlot } from "@/lib/queue/lead-day-guard";
+import { HORA_MINIMA_NO_LEAD } from "@/lib/queue/quanto-antes";
 
 export interface AgendaGuardInput {
   resposta: AIResponse;
@@ -55,6 +56,8 @@ export interface AgendaGuardInput {
   /** Conversa já agendada e o turno não reagenda: não confere oferta (citar a reunião marcada é legítimo). */
   pularOferta: boolean;
   preferirTardeNoite?: boolean;
+  /** H140: o agente oferece as opções mais próximas, com esta antecedência mínima. */
+  quantoAntes?: { antecedenciaMin: number } | null;
   agora?: Date;
   /**
    * H129: reunião FUTURA do lead, a que uma ação de agenda moveria. Só é consultada
@@ -113,7 +116,10 @@ interface Diagnostico {
   correcoes: string[];
   invalidas: Array<{ bolha: number; trecho: string }>;
   fusoErrado: FusoErrado | null;
-  /** Horários válidos oferecidos de MANHÃ no fuso do lead, quando ele não pediu manhã. */
+  /**
+   * Horários válidos oferecidos cedo demais no fuso do lead sem ele pedir: de MANHÃ para o
+   * agente de tarde/noite, antes das 9h para o agente do quanto antes (H140).
+   */
   manhaDoLead: string[];
 }
 
@@ -140,6 +146,8 @@ function fusoDoAgendamento(r: AIResponse, input: AgendaGuardInput): FusoErrado |
   }
   return null;
 }
+
+const RE_PEDIU_CEDO = /(?<![\p{L}])(?:manh[ãa]|cedo|madrugada)(?![\p{L}])|\d\s*a\.?m(?![\p{L}])/iu;
 
 function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
   // O cadastro diz um estado e o lead acabou de citar outro: na dúvida não se afirma conversão.
@@ -175,6 +183,10 @@ function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
     const pediuManha = /manh[ãa]|cedo|am|\d\s*a\.?m\.?/i.test(input.mensagemDoLead || "");
     if (input.preferirTardeNoite && input.fusoLead && !pediuManha && !agendando) {
       manhaDoLead = g.validas.filter((iso) => (horaMinutoNoFuso(iso, input.fusoLead!)?.h ?? 12) < 12);
+    }
+    // H140: quem oferece o quanto antes pode oferecer manhã, mas 9h no leste é 6h na Califórnia.
+    if (input.quantoAntes && input.fusoLead && !RE_PEDIU_CEDO.test(input.mensagemDoLead || "") && !agendando) {
+      manhaDoLead = g.validas.filter((iso) => (horaMinutoNoFuso(iso, input.fusoLead!)?.h ?? 12) < HORA_MINIMA_NO_LEAD);
     }
   }
   return { messages, conversoes: fuso.correcoes, correcoes, invalidas, fusoErrado: fusoDoAgendamento(r, input), manhaDoLead };
@@ -311,6 +323,17 @@ function perguntarNoLugar(bs: readonly string[], pergunta: string, r: ReuniaoDoL
   return out;
 }
 
+/** A oferta que o código faria neste turno, na preferência do agente. */
+function ofertaDoTurno(input: AgendaGuardInput): string | null {
+  if ((input.slotsIso || []).length === 0) return null;
+  return ofertaDeterministica(input.slotsIso!, input.fusoLista, {
+    fusoLead: input.fusoLead,
+    agora: input.agora,
+    preferirTardeNoite: input.preferirTardeNoite,
+    quantoAntes: input.quantoAntes,
+  });
+}
+
 function opcoesReais(input: AgendaGuardInput, max = 6): string {
   const agora = input.agora ?? new Date();
   const futuros = (input.slotsIso || []).filter((s) => Date.parse(s) > agora.getTime()).sort((a, b) => Date.parse(a) - Date.parse(b));
@@ -366,8 +389,11 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
   if (diag.invalidas.length > 0 || diag.fusoErrado || diag.manhaDoLead.length > 0 || mover) {
     const partes: string[] = [];
     if (diag.manhaDoLead.length > 0 && diag.invalidas.length === 0) {
+      const maisProximas = input.quantoAntes ? ofertaDoTurno(input) : null;
       partes.push(
-        `você ofereceu horário de MANHÃ no horário do lead (${diag.manhaDoLead.length} opção ou opções). Ofereça 2 horários de TARDE ou NOITE no horário DELE (o que está entre parênteses na lista), sem pedir preferência.`,
+        input.quantoAntes
+          ? `você ofereceu horário antes das ${HORA_MINIMA_NO_LEAD} da manhã no horário do lead.${maisProximas ? ` As opções mais próximas para ele são: "${maisProximas}"` : " Ofereça os mais próximos a partir das 9 da manhã no horário DELE."}`
+          : `você ofereceu horário de MANHÃ no horário do lead (${diag.manhaDoLead.length} opção ou opções). Ofereça 2 horários de TARDE ou NOITE no horário DELE (o que está entre parênteses na lista), sem pedir preferência.`,
       );
     }
     if (diag.invalidas.length > 0) {
@@ -405,7 +431,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
       regenerou = true;
       const d2 = diagnosticar(nova, input);
       notas.push(
-        `refeito: ${diag.invalidas.length} oferta(s) inválida(s)${diag.fusoErrado ? " + fuso do agendamento" : ""}${diag.manhaDoLead.length ? " + manhã no horário do lead" : ""}${mover ? " + reunião movida sem o lead escolher" : ""}`,
+        `refeito: ${diag.invalidas.length} oferta(s) inválida(s)${diag.fusoErrado ? " + fuso do agendamento" : ""}${diag.manhaDoLead.length ? (input.quantoAntes ? " + cedo demais no horário do lead" : " + manhã no horário do lead") : ""}${mover ? " + reunião movida sem o lead escolher" : ""}`,
       );
       resposta = { ...nova, message: d2.messages };
       if (d2.conversoes.length > 0) notas.push(...d2.conversoes.map((c) => `fuso (refeito): ${c}`));
@@ -421,14 +447,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
   const msgs = bolhas(resposta);
   if (diag.invalidas.length > 0) {
     const ruins = new Set(diag.invalidas.map((i) => i.bolha));
-    const oferta =
-      (input.slotsIso || []).length > 0
-        ? ofertaDeterministica(input.slotsIso!, input.fusoLista, {
-            fusoLead: input.fusoLead,
-            agora: input.agora,
-            preferirTardeNoite: input.preferirTardeNoite,
-          })
-        : null;
+    const oferta = ofertaDoTurno(input);
     // Outra bolha do turno já oferece horário que existe: a frase inválida sai e a
     // determinística não entra por cima (Erivan, Alves Cury, 15/12/2026: saíram duas
     // ofertas seguidas, a determinística e a do modelo).

@@ -1481,7 +1481,7 @@ function CatScheduling({ e, patch, isRecruitment }: { e: Editable; patch: (p: Pa
       </Field>
       <div className="fgrid">
         <Field label="Especialista responsável" hint="Nome de quem conduz a reunião/entrevista."><input className="input" value={e.specialist_name} onChange={(ev) => patch({ specialist_name: ev.target.value })} placeholder="Ex: Dr. Pereira" /></Field>
-        <Field label="Horário preferido" hint="Faixa que o agente sugere primeiro."><Seg value={e.preferred_time_slot || "any"} options={[{ v: "any", l: "Qualquer" }, { v: "morning", l: "Manhã" }, { v: "afternoon_evening", l: "Tarde/Noite" }]} onChange={(v) => patch({ preferred_time_slot: v })} /></Field>
+        <Field label="Horário preferido" hint="Faixa que o agente sugere primeiro."><Seg value={e.preferred_time_slot || "any"} options={[{ v: "any", l: "Qualquer" }, { v: "soonest", l: "O quanto antes" }, { v: "morning", l: "Manhã" }, { v: "afternoon_evening", l: "Tarde/Noite" }]} onChange={(v) => patch({ preferred_time_slot: v })} /></Field>
       </div>
       <Field label="Depois de agendar"><Seg value={pb.behavior} options={[{ v: "stop_and_handoff", l: "Passar pra humano" }, { v: "continue_until_appointment", l: "Continuar até a reunião" }]} onChange={(v) => set({ behavior: v })} /></Field>
       <Field label="Mensagem ao passar pra humano"><textarea className="textarea" rows={2} value={pb.handoff_message} onChange={(ev) => set({ handoff_message: ev.target.value })} placeholder="Ex: Perfeito! Já agendei. Um especialista vai te acompanhar a partir daqui." /></Field>

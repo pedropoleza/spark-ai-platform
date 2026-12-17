@@ -21,7 +21,7 @@
  */
 
 import { parseWeekdayPt } from "@/lib/account-assistant/weekday-guard";
-import { MES_ALT, numeroDoMes } from "@/lib/queue/datas-lead";
+import { MES_ALT, diaEMes, numeroDoMes } from "@/lib/queue/datas-lead";
 
 export type FormatoData = "br" | "us";
 
@@ -104,6 +104,19 @@ export function paraDataAmericana(bolhas: readonly string[], tz: string, agora: 
     }),
   );
   return { messages, trocas };
+}
+
+/**
+ * O caminho de volta, para reler o que a conta já enviou: "hoje, 12/05, às 2" → "hoje,
+ * 5 de dezembro, às 2". Sem isto, data com o dia até 12 seria lida como dia/mês. Data com
+ * ano (confirmação automática do CRM) e fração ficam como estão.
+ */
+export function deDataAmericana(texto: string): string {
+  return texto.replace(/(?<![\d/])(\d{1,2})\/(\d{1,2})(?![\d/])/g, (inteiro, mm: string, dd: string) => {
+    const m = parseInt(mm, 10);
+    const d = parseInt(dd, 10);
+    return m >= 1 && m <= 12 && d >= 1 && d <= 31 ? diaEMes({ d, m }) : inteiro;
+  });
 }
 
 /** O formato configurado no agente (`personality.date_format`). Padrão: br (por extenso, H127). */
