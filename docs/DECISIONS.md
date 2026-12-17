@@ -1541,5 +1541,6 @@ mensagem ir correto".
 **Junto:** El Paso passou para o fuso da montanha (era CT para todos os agentes), e o laboratório
 guarda o texto que mostrou: em produção o histórico que a IA relê é o que saiu ("hoje, 12/17").
 
-**Testes:** `scripts/test-h140-quanto-antes.ts` (71). `config_override` do laboratório aceita as 3
-chaves, para medir antes de ligar.
+**Testes:** `scripts/test-h140-quanto-antes.ts` (71) e `scripts/test-h140-turno-completo.ts` (11: um
+turno inteiro do processor com serviços falsos, inclusive a ordem fuso antes do agendamento). O
+`config_override` do laboratório aceita as 3 chaves, para medir antes de ligar.
