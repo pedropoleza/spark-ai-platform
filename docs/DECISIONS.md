@@ -1501,3 +1501,58 @@ marcou e mandou duas ofertas seguidas, a determinística e a do modelo.
 **Testes:** 14 casos novos em `test-h128-ausencia.ts`, `test-slot-offer-guard.ts` e
 `test-h114-h115-alves.ts`. Os 6 scripts das guardas de agenda passam (472 conferências). Sem
 a correção, 6 dos novos falham.
+
+## H140 (2026-12-17): reunião o quanto antes, com 2 horas de antecedência, e o fuso do lead no contato
+
+**Pedido (Pedro, 17/12, para as duas IAs da Alves Cury):** "ela dá preferência para horários o
+quanto antes na agenda dele. Pode botar um buffer de 2 horas e para ela começar a oferecer
+reuniões depois de 2 horas e também, depois de perguntar o estado, atualizar o time zone para a
+mensagem ir correto".
+
+**Medido antes:**
+- Com horário livre no mesmo dia, a IA oferecia de 1 a 6 dias à frente: o prompt pedia só "2
+  opções ESPAÇADAS". As poucas ofertas do mesmo dia saíam com 1h12 a 1h29, porque o calendário
+  do cliente aceita agendamento a partir de 1 hora.
+- A confirmação e os lembretes são do workflow do cliente, que escreve a hora no fuso gravado no
+  CONTATO. Contato sem fuso recebe a hora de ET; com fuso, o mesmo workflow já escreve "no seu
+  fuso horário!". A IA sabia o estado e não gravava o fuso.
+
+**Decisões (tudo por agente, desligado por padrão):**
+1. **`slot_min_notice_minutes`**: o turno não enxerga horário antes de agora + N minutos. Mora no
+   agente e não no calendário, que também é a página pública e a tela de quem marca à mão. O
+   horário que já oferecemos continua valendo (`horariosJaOferecidos`): "hoje às 2" oferecido às
+   11h50 e aceito às 12h10 não pode ser recusado por nós.
+   - A oferta é relida do que saiu, e às vezes o dia está numa frase e as horas em outra (4 das 111
+     ofertas em 75 dias): hora sem dia fica com o último dia dito antes dela ou, sem ele, com o
+     primeiro de depois. Na dúvida, conta como oferecido.
+2. **`preferred_time_slot = "soonest"`**: quem escolhe as 2 opções é o código
+   (`opcoesMaisProximas`): a primeira é a mais próxima; a segunda é a mais próxima do outro turno
+   do dia (de dia e à noite, divisa às 18h), para servir a quem trabalha. O modelo recebe as duas
+   prontas e só sai delas quando o lead disse um dia, um período ou um limite. Sem folga
+   configurada, vale a de 2 horas.
+   - As mais próximas mudam a cada meia hora, então a **última oferta** vai junto no prompt: quem
+     responde "a primeira" escolheu a que leu, não a primeira de agora.
+   - Nunca antes das 9h no relógio do LEAD (9h em ET é 6h na Califórnia), a não ser que ele peça
+     cedo, diga a hora ("sexta às 8") ou a hora já estivesse na mesa.
+   - Deixa de valer o "só tarde ou noite": manhã entra quando é a mais próxima.
+3. **`timezone_config.sync_contact_timezone`**: conhecido o estado, o fuso vai para o contato
+   (`PUT /contacts {timezone}`) ANTES do agendamento, porque a confirmação nasce dele. O contato
+   fica com o fuso em que a IA fala com o lead, e para esse agente a ordem é: estado dito na
+   conversa, lugar citado na mensagem de agora, estado do cadastro, rótulo de hora ("5 PM PT").
+   - Só o que o lead disse grava na hora. O estado que está só no cadastro e o lugar citado de
+     passagem esperam o turno que agenda.
+   - Estado de dois fusos (Flórida, Texas, Tennessee...): o fuso que já está no contato desempata
+     (Pensacola é CT), menos quando é eco de um estado que já conhecíamos: quem disse Texas e se
+     corrigiu para Flórida ficaria em CT, com o fuso que nós mesmos gravamos.
+   - "AL", "MT" e "MS" do formulário são de estado do Brasil e não decidem; ditas pelo lead, valem.
+   - Se a equipe trocar o fuso depois da IA, a troca fica. Falha na gravação não derruba o turno
+     (`execution_log.contact_timezone_synced`), e CRM mudo não o prende: desiste em 5 segundos.
+
+**Junto:** El Paso passou para o fuso da montanha (era CT para todos os agentes), e o laboratório
+guarda o texto que mostrou: em produção o histórico que a IA relê é o que saiu ("hoje, 12/17").
+
+**Testes:** `scripts/test-h140-quanto-antes.ts` (108) e `scripts/test-h140-turno-completo.ts` (43:
+turnos inteiros do processor e do laboratório com serviços falsos, a conversa do "oi" ao
+agendamento, a ordem fuso antes do agendamento e a mesma agenda nos dois). 33 quebras de propósito
+no código, todas pegas. Frota: 36 agentes com prompt e guarda idênticos, 660 turnos inteiros sem
+diferença. O `config_override` do laboratório aceita as 3 chaves, para medir antes de ligar.

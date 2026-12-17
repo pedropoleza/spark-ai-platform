@@ -231,7 +231,9 @@ export interface AgentConfig {
   specialist_name?: string;        // Nome do especialista responsável pelas entrevistas
   specialist_role?: string;        // Descrição do papel ("especialista", "consultor")
   check_legal_docs?: boolean;      // Pergunta sobre Social Security e permissão de trabalho (EUA)
-  preferred_time_slot?: string;    // "afternoon_evening" | "any"
+  preferred_time_slot?: string;    // "afternoon_evening" | "any" | "morning" | "soonest" (H140: as 2 mais próximas)
+  // H140: antecedência mínima (minutos) dos horários que o turno enxerga. NULL/ausente = sem corte.
+  slot_min_notice_minutes?: number | null;
   // F37 (Pedro 2026-05-29): Lead awareness + handoff inteligente.
   // Migration 00096 adiciona as colunas com default JSONB. Código sempre
   // lê via getLeadHistoryConfig/getHandoffPolicy que aplica defaults se
@@ -473,6 +475,9 @@ export interface TimezoneConfig {
   custom_timezone: string;           // timezone customizado (ex: "America/Chicago")
   confirm_before_booking: boolean;   // perguntar timezone antes de agendar
   auto_detect_from_state: boolean;   // detectar timezone pelo estado do lead
+  // H140: grava o fuso do lead no contato do Spark Leads, para a confirmação e os lembretes
+  // do workflow do cliente saírem na hora dele. Ausente = não grava.
+  sync_contact_timezone?: boolean;
 }
 
 export interface NotificationsConfig {
