@@ -27,7 +27,7 @@ import { datasOferecidasNaAusencia, type Ausencia } from "@/lib/queue/ausencia-l
 import { conferirConversaoDeFuso } from "@/lib/queue/conversao-fuso-guard";
 import { falaDeRecusa, leadEscolheuHorario, relogioDaConta, relogioNoFuso, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
 import { lerDatas } from "@/lib/queue/datas-lead";
-import { conferirOfertasDeHorario, lerDias, lerHoras, ofertaDeterministica } from "@/lib/queue/slot-offer-guard";
+import { conferirOfertasDeHorario, lerDias, lerHoras, ofertaDeterministica, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
 import {
   diferencaMinutos,
   fusoNaFalaDoLead,
@@ -56,8 +56,8 @@ export interface AgendaGuardInput {
   /** Conversa já agendada e o turno não reagenda: não confere oferta (citar a reunião marcada é legítimo). */
   pularOferta: boolean;
   preferirTardeNoite?: boolean;
-  /** H140: o agente oferece as opções mais próximas, com esta antecedência mínima. */
-  quantoAntes?: { antecedenciaMin: number } | null;
+  /** H140: o agente oferece as opções mais próximas. */
+  quantoAntes?: Pick<QuantoAntes, "antecedenciaMin" | "jaOferecidos"> | null;
   agora?: Date;
   /**
    * H129: reunião FUTURA do lead, a que uma ação de agenda moveria. Só é consultada
@@ -147,7 +147,22 @@ function fusoDoAgendamento(r: AIResponse, input: AgendaGuardInput): FusoErrado |
   return null;
 }
 
-const RE_PEDIU_CEDO = /(?<![\p{L}])(?:manh[ãa]|cedo|madrugada)(?![\p{L}])|\d\s*a\.?m(?![\p{L}])/iu;
+// "antes das 9", "antes do trabalho": também é pedir cedo.
+const RE_PEDIU_CEDO = /(?<![\p{L}])(?:manh[ãa]|cedo|madrugada|antes\s+d(?:o|a|as))(?![\p{L}])|\d\s*a\.?m(?![\p{L}])/iu;
+
+/**
+ * H140: quem oferece o quanto antes pode oferecer manhã, mas 9h no leste é 6h na Califórnia. A
+ * hora que o lead disse ("sexta às 8") ou que já estava na mesa não é a IA escolhendo cedo demais.
+ */
+function cedoDemais(validas: readonly string[], input: AgendaGuardInput, fusoLead: string): string[] {
+  if (RE_PEDIU_CEDO.test(input.mensagemDoLead || "")) return [];
+  const ditas = horariosCitados(input.mensagemDoLead);
+  return validas.filter((iso) => {
+    const hm = horaMinutoNoFuso(iso, fusoLead);
+    if (!hm || hm.h >= HORA_MINIMA_NO_LEAD || input.quantoAntes?.jaOferecidos.includes(iso)) return false;
+    return !ditas.some((x) => x.leituras.includes(hm.h) && x.min === hm.min);
+  });
+}
 
 function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
   // O cadastro diz um estado e o lead acabou de citar outro: na dúvida não se afirma conversão.
@@ -184,10 +199,7 @@ function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
     if (input.preferirTardeNoite && input.fusoLead && !pediuManha && !agendando) {
       manhaDoLead = g.validas.filter((iso) => (horaMinutoNoFuso(iso, input.fusoLead!)?.h ?? 12) < 12);
     }
-    // H140: quem oferece o quanto antes pode oferecer manhã, mas 9h no leste é 6h na Califórnia.
-    if (input.quantoAntes && input.fusoLead && !RE_PEDIU_CEDO.test(input.mensagemDoLead || "") && !agendando) {
-      manhaDoLead = g.validas.filter((iso) => (horaMinutoNoFuso(iso, input.fusoLead!)?.h ?? 12) < HORA_MINIMA_NO_LEAD);
-    }
+    if (input.quantoAntes && input.fusoLead && !agendando) manhaDoLead = cedoDemais(g.validas, input, input.fusoLead);
   }
   return { messages, conversoes: fuso.correcoes, correcoes, invalidas, fusoErrado: fusoDoAgendamento(r, input), manhaDoLead };
 }

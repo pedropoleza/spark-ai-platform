@@ -244,18 +244,16 @@ const SEGUNDO_FUSO_DO_ESTADO: Record<string, string> = {
 };
 
 /**
- * Fuso do estado, respeitando o cadastro do contato quando os dois podem ser verdade (H140).
- * O fuso do cadastro vem do navegador do lead ou da equipe: num estado de dois fusos ele
- * sabe mais do que o nome do estado. Fora disso, vale o estado que o lead disse.
+ * Num estado de dois fusos, o fuso gravado no contato (navegador do lead, equipe) sabe mais do
+ * que o nome do estado (H140). Fora disso, vale o que o lead disse.
  */
-export function fusoDoEstadoComCadastro(
-  estado: string | null | undefined,
-  fusoDoCadastro: string | null | undefined,
+export function desempatarDoisFusos(
+  det: FusoDetectado | null,
+  fusoDoContato: string | null | undefined,
 ): FusoDetectado | null {
-  const det = fusoDoEstado(estado);
-  if (!det || !fusoDoCadastro) return det;
+  if (!det || !fusoDoContato) return det;
   const segundo = SEGUNDO_FUSO_DO_ESTADO[det.origem];
-  return segundo && mesmoRelogioOAnoTodo(fusoDoCadastro, segundo) ? { tz: segundo, origem: det.origem } : det;
+  return segundo && mesmoRelogioOAnoTodo(fusoDoContato, segundo) ? { tz: segundo, origem: det.origem } : det;
 }
 
 /** Rótulo curto que a IA fala: ET, CT, MT, PT, AZ. */

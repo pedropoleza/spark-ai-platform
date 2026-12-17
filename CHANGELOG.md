@@ -10,9 +10,10 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 - **Antecedência mínima por agente** (`slot_min_notice_minutes`): a IA não enxerga horário antes de agora + N
   minutos; o que ela já ofereceu continua valendo. Migration `20261217192713`.
 - **Horário preferido "O quanto antes"** (`preferred_time_slot = "soonest"`): o código escolhe as 2 opções mais
-  próximas, nunca antes das 9h no relógio do lead.
+  próximas, nunca antes das 9h no relógio do lead sem ele pedir, com 2 horas de antecedência por padrão. O modelo
+  recebe também a última oferta, porque "a primeira" é a que o lead leu.
 - **Fuso do lead gravado no contato** (`timezone_config.sync_contact_timezone`): a confirmação e os lembretes do
-  workflow do cliente saem na hora do lead.
+  workflow do cliente saem na hora do lead. Grava o que o lead disse; o que só está no cadastro espera o agendamento.
 
 ### Fixed
 - El Paso é fuso da montanha, não central.

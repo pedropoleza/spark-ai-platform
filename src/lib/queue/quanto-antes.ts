@@ -31,15 +31,20 @@ const FOLGA_ENTRE_OPCOES_MS = 2 * 3600_000;
 const UM_DIA_MS = 24 * 3600_000;
 /** Teto da antecedência: acima de 2 dias não é folga para se preparar, é outra regra. */
 export const ANTECEDENCIA_MAXIMA_MIN = 2880;
-
-/** Antecedência mínima do agente, em minutos. NULL/ausente/inválido = 0 (frota como sempre foi). */
-export function antecedenciaMinima(config: { slot_min_notice_minutes?: number | null } | null | undefined): number {
-  const v = config?.slot_min_notice_minutes;
-  return typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), ANTECEDENCIA_MAXIMA_MIN) : 0;
-}
+/** Quem oferece o quanto antes sem dizer a folga fica com esta: às 13h58, "às 2" não serve a ninguém. */
+const FOLGA_PADRAO_DO_QUANTO_ANTES_MIN = 120;
 
 export function ofereceQuantoAntes(config: { preferred_time_slot?: string | null } | null | undefined): boolean {
   return config?.preferred_time_slot === PREFERENCIA_QUANTO_ANTES;
+}
+
+/** Antecedência mínima do agente, em minutos. Sem valor válido: 0, ou a folga padrão de quem oferece o quanto antes. */
+export function antecedenciaMinima(
+  config: { slot_min_notice_minutes?: number | null; preferred_time_slot?: string | null } | null | undefined,
+): number {
+  const v = config?.slot_min_notice_minutes;
+  if (typeof v === "number" && Number.isFinite(v) && v >= 0) return Math.min(Math.floor(v), ANTECEDENCIA_MAXIMA_MIN);
+  return ofereceQuantoAntes(config) ? FOLGA_PADRAO_DO_QUANTO_ANTES_MIN : 0;
 }
 
 /**

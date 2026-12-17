@@ -26,8 +26,8 @@ import { lerTokenMarina } from "@/lib/marina-lab/auth";
 import { lerTokenAlves } from "@/lib/alves-lab/auth";
 import { slotWindowDays } from "@/lib/queue/slot-window";
 import { antecedenciaMinima, filtrarAntecedencia, ofereceQuantoAntes } from "@/lib/queue/quanto-antes";
-import { horariosJaOferecidos, opcoesFaladas } from "@/lib/queue/slot-offer-guard";
-import { estadoColetado, fusoParaGravar, fusoPeloEstado, gravaFusoNoContato } from "@/lib/queue/fuso-do-contato";
+import { horariosJaOferecidos, montarQuantoAntes } from "@/lib/queue/slot-offer-guard";
+import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, type FusoDaConversa, type LugarDoLead } from "@/lib/queue/fuso-do-contato";
 import { aplicarGuardaDeDataLead } from "@/lib/queue/lead-day-guard";
 import { deDataAmericana, formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
 import { turnRepeatVerdict, stripRepeatedAsks } from "@/lib/queue/followup-repeat-guard";
@@ -476,33 +476,29 @@ export async function POST(request: NextRequest) {
 
   // H115: fuso do lead (paridade com o processor).
   const gravaFusoTeste = gravaFusoNoContato(config as Parameters<typeof gravaFusoNoContato>[0]);
-  const fusoDoCadastroTeste = contactSettled.status === "fulfilled" ? contactSettled.value?.contact?.timezone ?? null : null;
-  let fusoLeadTeste: { tz: string; origem: string } | null = null;
-  let fusoPorEstadoTeste = false;
+  const lugarDoLeadTeste: LugarDoLead = {
+    dito: estadoColetado({ ...previousCollectedData, ...sessionCollectedData, ...nonEmptyOverride }),
+    doCadastro: mergedCollectedData["contact.state"] || "",
+    fusoDoContato: contactSettled.status === "fulfilled" ? contactSettled.value?.contact?.timezone : null,
+  };
+  let fusoDoTurnoTeste: FusoDaConversa = { fuso: null, dito: false };
   if ((config as { timezone_config?: { auto_detect_from_state?: boolean } | null }).timezone_config?.auto_detect_from_state) {
     const estado =
       mergedCollectedData["contact.state"] || mergedCollectedData["state"] || mergedCollectedData["estado_onde_mora"] || mergedCollectedData["estado"] || "";
-    const doEstado = gravaFusoTeste
-      ? fusoPeloEstado({
-          dito: estadoColetado({ ...previousCollectedData, ...sessionCollectedData, ...nonEmptyOverride }),
-          doCadastro: mergedCollectedData["contact.state"] || "",
-          fusoDoCadastro: fusoDoCadastroTeste,
-        })
-      : fusoDoEstado(estado);
-    fusoPorEstadoTeste = !!doEstado;
-    fusoLeadTeste = doEstado ?? fusoNaFalaDoLead(message || "");
+    fusoDoTurnoTeste = gravaFusoTeste
+      ? fusoDaConversa(lugarDoLeadTeste, message || "")
+      : { fuso: fusoDoEstado(estado) ?? fusoNaFalaDoLead(message || ""), dito: false };
   }
+  const fusoLeadTeste = fusoDoTurnoTeste.fuso;
   // H140: antecedência mínima (paridade com o processor), com o que já foi oferecido mantido.
-  const falasAnterioresTeste = agruparFalas(
-    priorMessages.map((m) => ({ direction: m.role === "user" ? "inbound" : "outbound", body: m.content, dateAdded: m.created_at })),
-  );
+  const mensagensDaSessao = priorMessages.map((m) => ({ direction: m.role === "user" ? "inbound" : "outbound", body: m.content, dateAdded: m.created_at }));
+  const falasNossasTeste = agruparFalas(mensagensDaSessao, 20);
+  const lerFalaTeste = formatoDataDoAgente(config.personality) === "us" ? deDataAmericana : undefined;
   const antecedenciaTeste = antecedenciaMinima(config as Parameters<typeof antecedenciaMinima>[0]);
+  const quantoAntesLigadoTeste = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0]);
   const jaOferecidosTeste =
-    antecedenciaTeste > 0 && slotsNaJanelaTeste
-      ? horariosJaOferecidos(falasAnterioresTeste, extractSlotIsoList(slotsNaJanelaTeste), locationTz, {
-          fusoLead: fusoLeadTeste?.tz ?? null,
-          ler: formatoDataDoAgente(config.personality) === "us" ? deDataAmericana : undefined,
-        })
+    (antecedenciaTeste > 0 || quantoAntesLigadoTeste) && slotsNaJanelaTeste
+      ? horariosJaOferecidos(falasNossasTeste, extractSlotIsoList(slotsNaJanelaTeste), locationTz, { fusoLead: fusoLeadTeste?.tz, ler: lerFalaTeste })
       : [];
   const comAntecedencia = (s: Record<string, unknown>) => filtrarAntecedencia(s, slotsNow, antecedenciaTeste, jaOferecidosTeste);
   if (slotsNaJanelaTeste && !agendaTravadaTeste && antecedenciaTeste > 0) {
@@ -537,18 +533,32 @@ export async function POST(request: NextRequest) {
     }
   }
 
+  // H129: o laboratório não grava reunião, então a "marcada" é o último agendamento desta
+  // sessão (ou a real do contato escolhido para o teste).
+  const reuniaoMarcadaTeste = (() => {
+    const futura = (iso: string | null | undefined) => !!iso && Date.parse(iso) > Date.now();
+    const real = leadHistoryTeste?.reunioes?.find((r) => futura(r.inicioIso));
+    if (real) return { inicioIso: real.inicioIso };
+    const daSessao = [...priorMessages]
+      .reverse()
+      .flatMap((m) => ((m.metadata as { actions?: Array<{ type?: string; start_time?: string }> } | null)?.actions || []))
+      .find((a) => (a.type === "book_appointment" || a.type === "reschedule_appointment") && futura(a.start_time));
+    return daSessao?.start_time ? { inicioIso: daSessao.start_time } : null;
+  })();
+
   // H140: as 2 opções mais próximas (paridade com o processor; aqui não existe turno de remarcação).
-  const quantoAntesTeste = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0])
-    ? {
+  const quantoAntesTeste = quantoAntesLigadoTeste
+    ? montarQuantoAntes({
+        slotsIso: offeredSlotsIsoTeste ?? [],
+        fusoLista: locationTz,
+        fusoLead: fusoLeadTeste?.tz ?? null,
         antecedenciaMin: antecedenciaTeste,
-        opcoes:
-          agendaAusenciaTeste?.semVolta && !agendaAusenciaTeste.rotulo
-            ? []
-            : opcoesFaladas(offeredSlotsIsoTeste ?? [], locationTz, fusoLeadTeste?.tz ?? null, {
-                agora: slotsNow,
-                antecedenciaMin: antecedenciaTeste,
-              }),
-      }
+        agora: slotsNow,
+        falas: falasNossasTeste,
+        jaOferecidos: jaOferecidosTeste,
+        ler: lerFalaTeste,
+        semOferta: !!reuniaoMarcadaTeste || (!!agendaAusenciaTeste?.semVolta && !agendaAusenciaTeste.rotulo),
+      })
     : null;
 
   const promptCtx = {
@@ -575,7 +585,7 @@ export async function POST(request: NextRequest) {
     ausenciaLead: agendaAusenciaTeste
       ? { rotulo: agendaAusenciaTeste.rotulo || null, semVolta: agendaAusenciaTeste.semVolta }
       : null,
-    slotsEmpty: !!agendaAusenciaTeste?.rotulo && availableSlots.trim() === "",
+    slotsEmpty: shouldFetchSlots && !slotsFetchFailed && !agendaTravadaTeste && availableSlots.trim() === "",
     knowledgeBase: knowledgeBase.length > 0 ? knowledgeBase : undefined,
     feedback: feedbackData as { rating: "positive" | "negative"; ai_message: string; suggestion?: string }[] || [],
     priorTurnCount: effectivePriorTurnCount,
@@ -668,24 +678,13 @@ export async function POST(request: NextRequest) {
       // Paridade: em prod, conversa já agendada não confere oferta (citar a
       // reunião marcada é legítimo). O teste não grava agendamento, então confere sempre.
       pularOferta: false,
-      // H129: o laboratório não grava reunião, então a "marcada" é o último
-      // agendamento desta sessão (ou a real do contato escolhido para o teste).
       ausencia:
         agendaAusenciaTeste && agendaAusenciaTeste.ausencias.length > 0
           ? { ausencias: agendaAusenciaTeste.ausencias, tz: fusoLeadTeste?.tz ?? locationTz, rotulo: agendaAusenciaTeste.rotulo }
           : null,
       citadoPeloLead: separarTextoDoLead(message || "").citado,
-      falasAnteriores: falasAnterioresTeste,
-      reuniaoMarcada: async () => {
-        const futura = (iso: string | null | undefined) => !!iso && Date.parse(iso) > Date.now();
-        const real = leadHistoryTeste?.reunioes?.find((r) => futura(r.inicioIso));
-        if (real) return { inicioIso: real.inicioIso };
-        const daSessao = [...priorMessages]
-          .reverse()
-          .flatMap((m) => ((m.metadata as { actions?: Array<{ type?: string; start_time?: string }> } | null)?.actions || []))
-          .find((a) => (a.type === "book_appointment" || a.type === "reschedule_appointment") && futura(a.start_time));
-        return daSessao?.start_time ? { inicioIso: daSessao.start_time } : null;
-      },
+      falasAnteriores: agruparFalas(mensagensDaSessao),
+      reuniaoMarcada: async () => reuniaoMarcadaTeste,
       preferirTardeNoite: (config as { preferred_time_slot?: string | null }).preferred_time_slot === "afternoon_evening",
       quantoAntes: quantoAntesTeste,
       regenerar: async (diretiva) => {
@@ -840,11 +839,10 @@ export async function POST(request: NextRequest) {
   // H140: o fuso que a produção gravaria no contato neste turno (aqui só mostra).
   const fusoNoContato = gravaFusoTeste
     ? fusoParaGravar({
+        lugar: lugarDoLeadTeste,
         estadoDoTurno: estadoColetado(result.response.collected_data),
-        fusoDaConversa: fusoLeadTeste,
-        conversaPorEstado: fusoPorEstadoTeste,
+        conversa: fusoDoTurnoTeste,
         agendando: (result.response.actions || []).some((a) => a.type === "book_appointment" || a.type === "reschedule_appointment"),
-        fusoDoCadastro: fusoDoCadastroTeste,
       })
     : null;
 
@@ -860,8 +858,9 @@ export async function POST(request: NextRequest) {
     available_slots: availableSlots || null,
     // H115: o que a guarda de agenda fez neste turno (null = nada).
     agenda_guard: agendaGuardTeste,
-    // H140: as opções que o código sugeriu e o fuso que iria para o contato.
+    // H140: as opções que o código sugeriu, o que sobrou da última oferta e o fuso que iria para o contato.
     quanto_antes: quantoAntesTeste?.opcoes ?? null,
+    ultima_oferta: quantoAntesTeste?.ultimaOferta ?? null,
     fuso_no_contato: fusoNoContato,
     model_used: result.model_used ?? null,
   });

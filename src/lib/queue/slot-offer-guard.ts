@@ -402,35 +402,105 @@ export function ofertaDeterministica(
   return b ? `Tenho ${a} ou ${b}. Qual fica melhor para você?` : `Tenho ${a}. Fica bom para você?`;
 }
 
-/** As opções mais próximas (H140) como se fala com o lead, para o contexto do modelo. */
-export function opcoesFaladas(
-  slotsIso: readonly string[],
-  fusoLista: string,
-  fusoLead: string | null,
-  opts: { agora: Date; antecedenciaMin: number },
-): string[] {
-  const o = opcoesMaisProximas(slotsIso, fusoLead ?? fusoLista, opts);
-  return o ? [o.primeira, o.segunda].flatMap((s) => (s ? [falarHorario(s, fusoLista, fusoLead)] : [])).filter(Boolean) : [];
+// ---------------------------------------------------------------------------
+// H140: reler o que a gente já ofereceu e montar a oferta do quanto antes
+// ---------------------------------------------------------------------------
+
+/**
+ * As frases com hora de uma fala nossa, cada uma com o seu dia. A oferta real às vezes separa os
+ * dois ("Temos horários para hoje, 17 de dezembro. Que tal às 2 ou às 4?", Alves Cury, 17/12):
+ * hora sem dia fica com o último dia dito antes dela ou, se ele só vem depois, com o primeiro.
+ * `semDia` é o dia da fala que não diz nenhum ("Consigo sim! Às 2 ou às 6?"); null descarta.
+ */
+function frasesComDia(texto: string, semDia: string | null): string[] {
+  const frases = texto.match(/[^.!?\n]+/g) ?? [];
+  const dias = frases.map((f) => lerDias(f).map((d) => f.slice(d.inicio, d.fim)));
+  return frases.flatMap((f, i) => {
+    if (lerHoras(f).length === 0) return [];
+    if (dias[i].length > 0) return [`Tenho ${f.trim()}`];
+    const dia = dias.slice(0, i).flat().pop() ?? dias.slice(i + 1).flat()[0] ?? semDia;
+    return dia ? [`Tenho ${dia}, ${f.trim()}`] : [];
+  });
+}
+
+export interface LeituraDasFalas {
+  fusoLead?: string | null;
+  agora?: Date;
+  /** Desfaz o formato de saída da conta (mês/dia) antes da leitura. */
+  ler?: (texto: string) => string;
+}
+
+/** Cada fala é lida no dia em que saiu, para "hoje" e "amanhã" dela caírem na data certa. */
+function relerFala(f: FalaAnterior, slotsIso: readonly string[], fusoLista: string, o: LeituraDasFalas, semDia: string | null) {
+  const em = f.em && !isNaN(Date.parse(f.em)) ? new Date(f.em) : (o.agora ?? new Date());
+  return conferirOfertasDeHorario(frasesComDia(o.ler ? o.ler(f.texto) : f.texto, semDia), slotsIso, fusoLista, { fusoLead: o.fusoLead, agora: em });
 }
 
 /**
- * Horários reais que a gente já ofereceu ao lead nas falas anteriores (H140). Cada fala é
- * lida no dia em que saiu, para "hoje" e "amanhã" dela caírem na data certa.
- * `ler` desfaz o formato de saída da conta (mês/dia) antes da leitura.
+ * Horários livres que a gente já ofereceu ao lead. Na dúvida, conta: reconhecer um a mais deixa
+ * um horário na lista; reconhecer um a menos faz a gente recusar o próprio convite.
  */
 export function horariosJaOferecidos(
   falas: readonly FalaAnterior[],
   slotsIso: readonly string[],
   fusoLista: string,
-  opts: { fusoLead?: string | null; agora?: Date; ler?: (texto: string) => string } = {},
+  opts: LeituraDasFalas = {},
 ): string[] {
-  const achados = new Set<string>();
+  return [...new Set(falas.flatMap((f) => relerFala(f, slotsIso, fusoLista, opts, "hoje").validas))];
+}
+
+/**
+ * Da nossa última oferta, os horários ainda livres, na ordem em que foram ditos; null = nenhuma
+ * oferta nas falas (da mais nova para a mais velha).
+ */
+export function ultimaOfertaLivre(
+  falas: readonly FalaAnterior[],
+  slotsIso: readonly string[],
+  fusoLista: string,
+  opts: LeituraDasFalas = {},
+): string[] | null {
   for (const f of falas) {
-    const em = f.em && !isNaN(Date.parse(f.em)) ? new Date(f.em) : (opts.agora ?? new Date());
-    const texto = opts.ler ? opts.ler(f.texto) : f.texto;
-    for (const iso of conferirOfertasDeHorario([texto], slotsIso, fusoLista, { fusoLead: opts.fusoLead, agora: em }).validas) achados.add(iso);
+    const r = relerFala(f, slotsIso, fusoLista, opts, null);
+    if (r.conferidas > 0) return [...new Set(r.validas)];
   }
-  return [...achados];
+  return null;
+}
+
+/** O que o turno de um agente do quanto antes sabe sobre a oferta (prompt e guarda). */
+export interface QuantoAntes {
+  /** A lista começa nesse tanto de minutos depois de agora. */
+  antecedenciaMin: number;
+  /** As 2 mais próximas, como se fala com o lead (vazio = o turno não tem o que sugerir). */
+  opcoes: string[];
+  /** Da última oferta, o que ainda está livre, quando difere de `opcoes`; null = nada a lembrar. */
+  ultimaOferta: string[] | null;
+  /** ISO do que já oferecemos e ainda está livre. */
+  jaOferecidos: readonly string[];
+}
+
+/**
+ * As opções deste turno. A última oferta vai junto porque as mais próximas mudam a cada meia
+ * hora: quem responde "a primeira" escolheu a que leu, não a primeira de agora.
+ */
+export function montarQuantoAntes(p: {
+  slotsIso: readonly string[];
+  fusoLista: string;
+  fusoLead: string | null;
+  antecedenciaMin: number;
+  agora: Date;
+  falas: readonly FalaAnterior[];
+  jaOferecidos: readonly string[];
+  ler?: (texto: string) => string;
+  /** Turno sem oferta nossa: reunião marcada, remarcação, lead viajando sem dizer até quando. */
+  semOferta: boolean;
+}): QuantoAntes {
+  const base = { antecedenciaMin: p.antecedenciaMin, jaOferecidos: p.jaOferecidos };
+  const o = p.semOferta ? null : opcoesMaisProximas(p.slotsIso, p.fusoLead ?? p.fusoLista, { agora: p.agora, antecedenciaMin: p.antecedenciaMin });
+  if (!o) return { ...base, opcoes: [], ultimaOferta: null };
+  const novas = o.segunda ? [o.primeira, o.segunda] : [o.primeira];
+  const ultima = ultimaOfertaLivre(p.falas, p.slotsIso, p.fusoLista, { fusoLead: p.fusoLead, agora: p.agora, ler: p.ler });
+  const falar = (isos: readonly string[]) => isos.map((s) => falarHorario(s, p.fusoLista, p.fusoLead)).filter(Boolean);
+  return { ...base, opcoes: falar(novas), ultimaOferta: ultima && ultima.join() !== novas.join() ? falar(ultima) : null };
 }
 
 export { horaFalada };

@@ -37,8 +37,8 @@ import { resolveForbiddenTerms } from "@/lib/ai/outbound-sanitizer";
 import { transcribeAudioFromUrlVerbose } from "@/lib/ai/audio-transcriber";
 import { slotWindowDays } from "@/lib/queue/slot-window";
 import { antecedenciaMinima, filtrarAntecedencia, ofereceQuantoAntes } from "@/lib/queue/quanto-antes";
-import { horariosJaOferecidos, opcoesFaladas } from "@/lib/queue/slot-offer-guard";
-import { estadoColetado, fusoParaGravar, fusoPeloEstado, gravaFusoNoContato, gravarFusoDoContato } from "@/lib/queue/fuso-do-contato";
+import { horariosJaOferecidos, montarQuantoAntes } from "@/lib/queue/slot-offer-guard";
+import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, gravarFusoDoContato, type FusoDaConversa, type LugarDoLead } from "@/lib/queue/fuso-do-contato";
 import { alertarAtendimento, type MotivoAlerta } from "@/lib/queue/alerta-atendimento";
 
 /**
@@ -2287,27 +2287,23 @@ async function processGroup(
   // H115 (caso Alves Cury 03/11/2026): fuso do lead. Estado coletado ou do
   // contato primeiro ("Texas (Austin)", "Flórida", "FL"); sem estado, o que ele
   // citou na mensagem deste turno ("2 PM de Austin"). Só com auto_detect ligado.
-  // H140: o agente que grava o fuso no contato ouve primeiro o estado dito na conversa, e o
-  // fuso do cadastro desempata o estado de dois fusos.
+  // H140: o agente que grava o fuso no contato ouve primeiro o que o lead disse na conversa.
   const gravaFuso = gravaFusoNoContato(config as Parameters<typeof gravaFusoNoContato>[0]);
-  const fusoDoCadastro = contactSettled.status === "fulfilled" ? contactSettled.value?.contact?.timezone ?? null : null;
-  let fusoLead: { tz: string; origem: string } | null = null;
-  let fusoPorEstado = false;
+  const lugarDoLead: LugarDoLead = {
+    dito: estadoColetado(previousCollectedData),
+    doCadastro: collectedData["contact.state"] || "",
+    fusoDoContato: contactSettled.status === "fulfilled" ? contactSettled.value?.contact?.timezone : null,
+  };
+  let fusoDoTurno: FusoDaConversa = { fuso: null, dito: false };
   if ((config as { timezone_config?: { auto_detect_from_state?: boolean } | null }).timezone_config?.auto_detect_from_state) {
+    const fala = group.syntheticTrigger ? "" : separarTextoDoLead(group.aggregatedBody || "").proprio;
     const estado =
       collectedData["contact.state"] || collectedData["state"] || collectedData["estado_onde_mora"] || collectedData["estado"] || "";
-    const doEstado = gravaFuso
-      ? fusoPeloEstado({
-          dito: estadoColetado(previousCollectedData),
-          doCadastro: collectedData["contact.state"] || "",
-          fusoDoCadastro,
-        })
-      : fusoDoEstado(estado);
-    fusoPorEstado = !!doEstado;
-    fusoLead =
-      doEstado ??
-      (!group.syntheticTrigger ? fusoNaFalaDoLead(separarTextoDoLead(group.aggregatedBody || "").proprio) : null);
+    fusoDoTurno = gravaFuso
+      ? fusoDaConversa(lugarDoLead, fala)
+      : { fuso: fusoDoEstado(estado) ?? fusoNaFalaDoLead(fala), dito: false };
   }
+  const fusoLead = fusoDoTurno.fuso;
 
   // 5. Processar slots (e detectar fail irrecuperável para guardrail)
   let availableSlots = "";
@@ -2318,6 +2314,15 @@ async function processGroup(
   let offeredSlotsIso: string[] | undefined;
   // H128: dias em que o lead disse que está fora (null = nada dito).
   let agendaAusencia: AgendaComAusencia | null = null;
+  // H140: antecedência mínima por agente, e o que já oferecemos ao lead (relido do que saiu).
+  const antecedencia = antecedenciaMinima(config as Parameters<typeof antecedenciaMinima>[0]);
+  const quantoAntesLigado = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0]);
+  const falasNossas =
+    (antecedencia > 0 || quantoAntesLigado) && messagesSettled.status === "fulfilled"
+      ? agruparFalas((messagesSettled.value?.messages?.messages || []).filter((m) => isChatMessageType(m.messageType)), 20)
+      : [];
+  const lerFala = formatoDataDoAgente((config as { personality?: unknown }).personality) === "us" ? deDataAmericana : undefined;
+  let jaOferecidos: string[] = [];
   if (shouldFetchSlots) {
     if (slotsSettled.status === "fulfilled" && slotsSettled.value) {
       const tz = location.timezone || "America/New_York";
@@ -2334,21 +2339,9 @@ async function processGroup(
       // Como o slot-guard valida o booking contra ESTA lista, o filtro também
       // impede que um start_time fora da janela seja aceito.
       const noExpediente = filterSlotsToBusinessHours(slotsSettled.value, tz);
-      // H140 (Alves Cury): antecedência mínima por agente. O horário que já oferecemos
-      // continua valendo, senão recusaríamos o próprio convite quando o lead demora a responder.
-      const antecedencia = antecedenciaMinima(config as Parameters<typeof antecedenciaMinima>[0]);
-      const jaOferecidos =
-        antecedencia > 0 && messagesSettled.status === "fulfilled"
-          ? horariosJaOferecidos(
-              agruparFalas((messagesSettled.value?.messages?.messages || []).filter((m) => isChatMessageType(m.messageType))),
-              extractSlotIsoList(noExpediente),
-              tz,
-              {
-                fusoLead: fusoLead?.tz ?? null,
-                ler: formatoDataDoAgente((config as { personality?: unknown }).personality) === "us" ? deDataAmericana : undefined,
-              },
-            )
-          : [];
+      // H140: o horário que já oferecemos continua valendo, senão recusaríamos o próprio
+      // convite quando o lead demora a responder.
+      jaOferecidos = horariosJaOferecidos(falasNossas, extractSlotIsoList(noExpediente), tz, { fusoLead: fusoLead?.tz, ler: lerFala });
       const comAntecedencia = (s: Record<string, unknown>) => filtrarAntecedencia(s, slotsNow, antecedencia, jaOferecidos);
       let slotsNaJanela = comAntecedencia(noExpediente);
       // H128 (chamado 492): dia em que o lead disse que está fora sai da lista, e com a
@@ -2658,18 +2651,18 @@ async function processGroup(
 
   // H140: as 2 opções mais próximas, prontas para o modelo. Fica de fora do turno que mexe em
   // reunião marcada e de quem viaja sem dizer até quando (ali a pergunta vem antes da oferta).
-  const antecedenciaDoAgente = antecedenciaMinima(config as Parameters<typeof antecedenciaMinima>[0]);
-  const quantoAntes = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0])
-    ? {
-        antecedenciaMin: antecedenciaDoAgente,
-        opcoes:
-          modoRemarcacao || convState?.status === "booked" || (agendaAusencia?.semVolta && !agendaAusencia.rotulo)
-            ? []
-            : opcoesFaladas(offeredSlotsIso ?? [], locationTz, fusoLead?.tz ?? null, {
-                agora: slotsNow,
-                antecedenciaMin: antecedenciaDoAgente,
-              }),
-      }
+  const quantoAntes = quantoAntesLigado
+    ? montarQuantoAntes({
+        slotsIso: offeredSlotsIso ?? [],
+        fusoLista: locationTz,
+        fusoLead: fusoLead?.tz ?? null,
+        antecedenciaMin: antecedencia,
+        agora: slotsNow,
+        falas: falasNossas,
+        jaOferecidos,
+        ler: lerFala,
+        semOferta: !!modoRemarcacao || convState?.status === "booked" || (!!agendaAusencia?.semVolta && !agendaAusencia.rotulo),
+      })
     : null;
 
   const promptCtx = {
@@ -2701,8 +2694,9 @@ async function processGroup(
     formatoData: formatoDataDoAgente((config as { personality?: unknown }).personality),
     // H115: fuso do lead (lista anotada + seção FUSO DO LEAD no runtime).
     fusoLead,
-    // H128: período em que o lead disse que está fora.
+    // H140: as 2 opções mais próximas e a nossa última oferta.
     quantoAntes,
+    // H128: período em que o lead disse que está fora.
     ausenciaLead: agendaAusencia
       ? { rotulo: agendaAusencia.rotulo || null, semVolta: agendaAusencia.semVolta }
       : null,
@@ -3315,17 +3309,16 @@ async function processGroup(
 
   // 7c. H140: fuso do lead no contato, ANTES do agendamento (a confirmação do cliente
   // nasce no agendamento e escreve a hora no fuso do contato).
-  if (gravaFuso) {
+  if (gravaFuso && contactSettled.status === "fulfilled") {
     const alvo = fusoParaGravar({
+      lugar: lugarDoLead,
       estadoDoTurno: estadoColetado(aiResult.response.collected_data),
-      fusoDaConversa: fusoLead,
-      conversaPorEstado: fusoPorEstado,
+      conversa: fusoDoTurno,
       agendando: (aiResult.response.actions || []).some(
         (a) => a.type === "book_appointment" || a.type === "reschedule_appointment",
       ),
-      fusoDoCadastro,
     });
-    if (alvo && contactSettled.status === "fulfilled") {
+    if (alvo) {
       const r = await gravarFusoDoContato({
         supabase,
         ghlClient,
