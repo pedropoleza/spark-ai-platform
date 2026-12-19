@@ -1,5 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import { GHLClient } from "@/lib/ghl/client";
+import { ehCrmForaDoAr } from "@/lib/ghl/crm-fora";
 import { isChatMessageType } from "@/lib/ghl/message-sources";
 import { channelToMessageType } from "@/lib/ghl/channel";
 import { buildFollowUpPrompt } from "@/lib/ai/sales-prompt-builder";
@@ -533,7 +534,7 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
       // Verificar DND/opted-out no GHL antes de enviar
       const { data: locData } = await supabase
         .from("locations")
-        .select("company_id")
+        .select("company_id, timezone")
         .eq("location_id", followUp.location_id)
         .single();
 
@@ -632,6 +633,29 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
               .eq("contact_id", followUp.contact_id)
               .in("status", ["pending", "processing"]);
             continue;
+          }
+          // H141 (fix bug observado em prod 2026-12-19): com o CRM fora do ar o toque virava
+          // 'failed' e a sequência do lead perdia um passo por tentativa. Volta para a fila e
+          // tenta de novo em 15 min, sempre dentro da janela de envio. Os testes de sempre
+          // (lead respondeu, IA pausada, janela de 24 h do canal) rodam de novo na volta. Teto
+          // de 30 dias, igual ao da carteira sem saldo.
+          const idadeMs = followUp.created_at ? Date.now() - Date.parse(followUp.created_at as string) : 0;
+          if (ehCrmForaDoAr(err) && idadeMs < 30 * 24 * 60 * 60 * 1000) {
+            console.warn(`[FollowUp] H141: CRM fora do ar, toque de ${followUp.contact_id} adiado 15 min`);
+            const { error: adiaErr } = await supabase
+              .from("scheduled_followups")
+              .update({
+                status: "pending",
+                scheduled_at: ajustarParaJanela(
+                  new Date(Date.now() + 15 * 60 * 1000),
+                  (locData.timezone as string | null) || "America/New_York",
+                ).toISOString(),
+              })
+              .eq("id", followUp.id)
+              // Se o lead respondeu nesse meio tempo, o toque já foi cancelado e não volta.
+              .eq("status", "processing");
+            if (!adiaErr) continue;
+            console.warn("[FollowUp] H141: falha ao adiar o toque:", adiaErr.message);
           }
           // Se não conseguiu verificar DND, não enviar por segurança
           console.warn("[FollowUp] Could not verify DND, skipping");

@@ -395,6 +395,14 @@ discordando do `iat`) e `test-resolver-indisponivel.ts` (29/29).
 
 ### H93, causa raiz (2026-09-22) — o `client_id` do ambiente estava obsoleto
 
+> 🔴 **Correção (2026-12-19, H141): esta leitura estava errada.** Nenhuma chave foi regenerada. O
+> app tem **várias chaves válidas ao mesmo tempo**, cada uma com o seu par ID e segredo.
+> `mpaiivo9` não estava obsoleta: funciona até hoje com o segredo dela. Ao trocar só o ID para
+> `m83kvp75` e manter o segredo, a produção passou a usar **ID de uma chave com segredo de outra**.
+> A GHL aceitou o par trocado por 3 meses e deixou de aceitar em 18/12, e foi isso que derrubou
+> tudo em 19/12. Regra que fica: trocar `GHL_CLIENT_ID` e `GHL_CLIENT_SECRET` sempre juntos,
+> copiados da mesma linha da tela de chaves.
+
 Três dias de apuração e a origem era uma linha de env. O app do Marketplace
 (**N8n App**, `67cf4ed48fa066a72e313796`) teve as **chaves regeneradas** em
 algum momento; o GHL troca o SUFIXO do client_id nisso, e o nosso ambiente ficou
@@ -1556,3 +1564,59 @@ turnos inteiros do processor e do laboratório com serviços falsos, a conversa 
 agendamento, a ordem fuso antes do agendamento e a mesma agenda nos dois). 33 quebras de propósito
 no código, todas pegas. Frota: 36 agentes com prompt e guarda idênticos, 660 turnos inteiros sem
 diferença. O `config_override` do laboratório aceita as 3 chaves, para medir antes de ligar.
+
+## H141 (2026-12-19): com o CRM fora do ar, o lead espera na fila em vez de sumir
+
+**O que aconteceu.** A chave de agência da GHL venceu às 03:00 ET de 19/12 e nada conseguiu renovar
+até 17:17 (causa: o par trocado da correção do H93, acima). Foram 14 horas sem CRM em todas as
+contas, e o código tratou cada falha como se fosse uma resposta:
+- `checkContactMatchesTargeting` engolia o erro da busca (`.catch(() => null)`), "não consegui ler
+  o contato" virava "o contato não casa a regra", e o lead saía da fila como **concluído**
+  (`targeting_skip`), sem repetição.
+- No webhook, a mesma falha dava `no_agent_matched_targeting` e a mensagem **nem entrava na fila**.
+- Agente sem regra seguia às cegas, gastava IA e falhava no envio.
+- O toque de follow-up virava `failed` e a sequência perdia um passo.
+
+**A pergunta que faltava: quem disse "não", o contato ou o CRM que não respondeu?** Mora em
+`lib/ghl/crm-fora.ts` (`ehCrmForaDoAr`). É queda: 401, 429 e 5xx da GHL, chave de agência ausente,
+rede e tempo esgotado. **Não** é queda: conta inativa, contato apagado, campo inválido, rota sem
+permissão (inclusive o 401 de "IAM" e de escopo). Refazer esses daria o mesmo erro, e o lead
+ficaria preso à toa.
+
+**Durante a queda**
+1. A fila confere a chave da conta **uma vez por conta e por lote**, antes de gastar qualquer coisa.
+   É a chave que o turno usaria de todo jeito e fica em memória: no dia a dia não há chamada nova.
+   Recusa em duas contas diferentes é a chave da agência, e aí vale para todas.
+2. O lead volta para `pending`: a cada 60 s nos primeiros 10 minutos, depois a cada 5. Não gasta as
+   3 repetições. Um registro por lead e por queda (`crm_fora_adiado`).
+3. Teto de 48 h contadas **do primeiro adiamento** (quem esperava o expediente de segunda já chega
+   "velho"). Depois disso sai com `crm_fora_desistiu` e sinal alto, nunca em silêncio.
+4. No webhook, entra na fila pelo primeiro agente do canal cuja regra não deu para avaliar; a fila
+   reavalia e passa para o agente certo (`tentarReRotearTargeting`).
+5. O follow-up volta em 15 minutos, dentro da janela de envio, por até 30 dias.
+
+**Quando o CRM volta.** Responder atrasado tem dois riscos próprios:
+1. **Hora.** Atraso menor que 30 minutos sai na hora. Maior, espera o expediente do agente ou, sem
+   expediente, a janela de 8h às 21h no fuso da conta. Ninguém recebe resposta às 3 da manhã.
+2. **Equipe.** Nessas horas a equipe atende na mão. Se alguém da conta respondeu depois da última
+   mensagem do lead, a IA fica quieta (`ai_paused_skip`, motivo `crm_fora_equipe_respondeu`). Só
+   pausa a conversa quando foi gente com certeza (ligação ou mensagem digitada num aplicativo) e o
+   agente já pausa com humano: saída por integração pode ser a equipe ou um robô de terceiro.
+
+**Junto: a cobrança do uso parou por 4 dias** (15 a 19/12) porque `GHL_MARKETPLACE_APP_ID` e
+`GHL_BILLING_METER_ID` foram salvos com uma quebra de linha no fim ("The token does not belong to
+this app"). `lib/utils/env.ts` passa a limpar os três identificadores da GHL no boot. As variáveis
+de liga e desliga ficam de fora de propósito: limpar uma salva como `"1\n"` mudaria o comportamento.
+
+**Limite conhecido.** Numa conta que misture agente **com** regra e agente **sem** regra, o lead
+novo que chega durante a queda continua indo para o agente sem regra, como em qualquer falha de
+leitura. Em 19/12 nenhuma das 9 contas com IA de lead ativa está nessa situação.
+
+**Como acompanhar:** `execution_log.action_type in ('crm_fora_adiado', 'crm_fora_desistiu')` e
+`action_payload->>'reason' = 'crm_fora_equipe_respondeu'`. Quem avisa que a chave parou de renovar é
+o OS (`/api/cron/vigia-chave-crm`), cerca de 17 horas antes de ela vencer num caso como este.
+
+**Testes:** `scripts/test-h141-crm-fora.ts` (81, com banco e CRM simulados e relógio parado; 31
+falham no código de antes). O banco simulado de `test-h140-turno-completo` e de
+`test-targeting-exclusao-ativa` ganhou a chave de agência, porque a fila agora confere a chave antes
+do turno. Suíte inteira nos dois códigos: nenhuma diferença.

@@ -80,6 +80,7 @@ async function main() {
     if (nome === "conversation_state") return [conv];
     if (nome === "locations") return [{ location_id: LOC, company_id: "COMP", location_name: "Conta", timezone: ET, wallet_blocked_at: null }];
     if (nome === "execution_log") return log;
+    if (nome === "ghl_company_tokens") return [{ company_id: "COMP", access_token: "agencia", refresh_token: "r", expires_in: 86399, updated_at: new Date().toISOString() }];
     if (nome === "agent_test_sessions") return [sessao];
     if (nome === "agent_test_messages") return mensagensDoLab;
     return [];
@@ -92,6 +93,8 @@ async function main() {
       const r = respostas.length > 1 ? respostas.shift() : respostas[0];
       return new Response(JSON.stringify({ id: "msg", type: "message", role: "assistant", model: "claude-sonnet-4-6", stop_reason: "tool_use", usage: { input_tokens: 10, output_tokens: 10 }, content: [{ type: "tool_use", id: "tu", name: "agent_response", input: r }] }), { status: 200, headers: json });
     }
+    // H141: a fila confere a chave da conta antes do turno. Aqui o CRM está no ar.
+    if (url.pathname === "/oauth/locationToken") return new Response(JSON.stringify({ access_token: "conta", expires_in: 86399 }), { status: 201, headers: json });
     if (url.host !== "sb.fake") throw new Error(`rede real bloqueada no teste: ${url.host}`);
     const h = new Headers(init?.headers), metodo = (init?.method || "GET").toUpperCase(), tabela = url.pathname.replace(/^\/rest\/v1\//, "");
     const corpoReq = typeof init?.body === "string" ? JSON.parse(init.body) : null;

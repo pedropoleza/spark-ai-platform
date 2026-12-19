@@ -745,6 +745,8 @@ export async function POST(request: NextRequest) {
     // MC-3: lembra o 1º agente COM regra pro recheck adiado de lead novo (abaixo).
     let firstWithRules: typeof allAgents[number] | null = null;
     let deferredTargetingRecheck = false;
+    // H141: 1º agente (no canal do lead) cuja regra não deu para avaliar porque o CRM está fora.
+    let naoAvaliado: typeof allAgents[number] | null = null;
     if (!selectedAgent) {
       let fallback: typeof allAgents[number] | null = null;
       let ruleless = 0;
@@ -766,15 +768,16 @@ export async function POST(request: NextRequest) {
         // agente" (não atende quem talvez não devia — tenta o próximo). messageBody
         // alimenta as folhas type="message" → agente com filtro de mensagem É
         // selecionável pro lead novo (antes o roteador divergente nem conhecia).
-        const matches = (
-          await checkContactMatchesTargeting(contactId, rawRules, location.company_id, locationId, {
-            messageText: messageBody || "",
-            failMode: "closed",
-          })
-        ).ok;
-        if (matches) {
+        const match = await checkContactMatchesTargeting(contactId, rawRules, location.company_id, locationId, {
+          messageText: messageBody || "",
+          failMode: "closed",
+        });
+        if (match.ok) {
           selectedAgent = candidate;
           break;
+        }
+        if (match.indisponivel && !naoAvaliado && canalHabilitado(channel, cfg?.enabled_channels || ["SMS", "WhatsApp"])) {
+          naoAvaliado = candidate;
         }
       }
       if (!selectedAgent && fallback) {
@@ -786,6 +789,16 @@ export async function POST(request: NextRequest) {
           console.warn(`[Webhook] ${ruleless} agentes lead SEM targeting na location ${locationId} — '${fallback.type}' (${fallback.id}) pegou o lead; os outros ficam sem inbound. Configure targeting por agente.`);
         }
       }
+    }
+
+    // H141 (fix bug observado em prod 2026-12-19): com o CRM fora do ar nenhuma regra casa, e a
+    // mensagem de quem já tinha escrito antes era descartada aqui, sem entrar na fila. Entra pelo
+    // agente que não deu para avaliar: a fila segura o turno até o CRM voltar, avalia de novo e, se
+    // o lead for de outro agente da conta, passa para ele (tentarReRotearTargeting).
+    if (!selectedAgent && naoAvaliado) {
+      selectedAgent = naoAvaliado;
+      deferredTargetingRecheck = true;
+      console.warn(`[Webhook] H141: CRM fora do ar, regra não avaliada. Na fila pelo agente ${naoAvaliado.id} (contact=${contactId})`);
     }
 
     if (!selectedAgent) {
