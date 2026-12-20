@@ -118,6 +118,8 @@ export interface PromptContext {
   ausenciaLead?: { rotulo: string | null; semVolta: boolean } | null;
   /** H140: agente que oferece o quanto antes (as opções já escolhidas pelo código). */
   quantoAntes?: Pick<QuantoAntes, "opcoes" | "antecedenciaMin" | "ultimaOferta"> | null;
+  /** Só o laboratório (`/api/agents/test`) preenche: mede um texto de "como propor" no lugar exato do texto do código. */
+  comoProporLab?: string | null;
   feedback?: FeedbackItem[];
   knowledgeBase?: KnowledgeBaseItem[];
   /**
@@ -695,6 +697,7 @@ Ao agendar com sucesso, defina conversation_status = "booked".${goldenRule}${fle
 
 /** Como escolher as opções da lista: as mais próximas (H140) ou 2 espaçadas (padrão). */
 function textoDeComoPropor(ctx: PromptContext): string {
+  if (ctx.comoProporLab) return ctx.comoProporLab;
   const { opcoes = [], antecedenciaMin: min = 0, ultimaOferta = null } = ctx.quantoAntes ?? {};
   if (opcoes.length === 0) {
     return `Ao PROPOR, ofereça 2 opções ESPAÇADAS da lista (datas OU horários diferentes) — nunca duas coladas tipo "11:30 ou 12:00". Se a lista só tiver 1 opção, ofereça 1 (não invente uma segunda).`;
