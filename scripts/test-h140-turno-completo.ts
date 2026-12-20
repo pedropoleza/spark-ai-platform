@@ -298,6 +298,18 @@ async function main() {
   const j3 = await escolheu(pergunta, {});
   t("agente sem a opção ligada: nada muda", j3.agendou === -1 && !j3.prompt.includes("ACABOU DE ESCOLHER") && j3.enviadas.join().includes("Qual dos dois"), { inicio: j3.inicio, enviadas: j3.enviadas });
 
+  // Conversa real de 25/11 (outra conta, sem a opção): a oferta foi cortada e saiu só "Sexta funciona sim! Qual fica melhor pra vc?".
+  const terceira = async (texto: string) => {
+    novo({ dito: { state: "Florida" } });
+    for (const [hm, nossa, dele] of [["10:00", "Vamos marcar um horário pra conversar?", "vou ver"], ["10:20", "Qual horário fica melhor pra vc?", "to no trabalho"]]) {
+      saiu(`2026-12-17T${hm}:00-05:00`, nossa); entra("inbound", dele, RealDate.parse(`2026-12-17T${hm}:00-05:00`) + 60_000);
+    }
+    return turno("2026-12-17T12:05:00-05:00", texto, { message: ["Sexta funciona sim!", "Tenho sexta-feira, 18 de dezembro, às 2 da tarde ET ou às 7 da noite ET (horário de Nova York). Qual fica melhor pra vc?"] }, { config: {}, livres: dia("2026-12-18", ["14:00", "19:00"]) });
+  };
+  const k1 = await terceira("Pode conversar sexta feira é um bom dia ok"), k2 = await terceira("sou casada");
+  t("a 3ª oferta para quem está combinando o dia sai inteira", k1.chamadas === 1 && k1.enviadas.join(" ").includes("às 2 da tarde ET ou às 7 da noite ET"), { chamadas: k1.chamadas, enviadas: k1.enviadas });
+  t("e para quem falou de outra coisa continua contando como repetida", k2.chamadas === 2 && !k2.enviadas.join(" ").includes("às 2 da tarde"), { chamadas: k2.chamadas, enviadas: k2.enviadas });
+
   console.log("\n8) O laboratório mostra a mesma agenda da produção");
   const linhas = (prompt: string) => prompt.split("\n").filter((l) => /^(Data\/hora agora|Agora no timezone|REUNIÃO O QUANTO|Ao PROPOR|\d\) |DA SUA ÚLTIMA|Os horários da SUA|O LEAD ACABOU|Inclua a action|O horário que o lead|Só use outros|O lead está em|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, |### .*(HORÁRIOS|AGENDA|FUSO DO LEAD|FORA|VIAJANDO))/.test(l));
   const noLab = async (texto: string, override?: Linha) => {

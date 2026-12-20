@@ -1702,6 +1702,6 @@ No mesmo turno o modelo lia a escolha e a ordem de oferecer as 2 opções mais p
    e a correção de fuso escrevia "8:30 da manhã e meia da manhã".
 
 **Testes:** `scripts/test-h142-escolha.ts` (175) e a seção 7 de `scripts/test-h140-turno-completo.ts`
-(a IA insiste em perguntar e o horário sai marcado assim mesmo; o laboratório lê o mesmo que a
-produção). Frota: prompts e guardas idênticos nos 36 agentes, e a leitura de horários idêntica nas 1.934
+(a IA insiste em perguntar e o horário sai marcado assim mesmo; a terceira oferta sai inteira; o
+laboratório lê o mesmo que a produção). Desligando cada peça, uma por vez, os testes reclamam nas 20. Frota: prompts e guardas idênticos nos 36 agentes, e a leitura de horários idêntica nas 1.934
 mensagens reais com horário dos últimos 90 dias.
