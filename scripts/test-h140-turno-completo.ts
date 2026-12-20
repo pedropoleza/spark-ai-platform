@@ -390,15 +390,19 @@ async function main() {
   // O modelo escreve a data por extenso; quem passa para mês/dia é o sistema, na saída.
   const daIA = (b: string) => b.replace("hoje, 12/17", "quinta-feira, 17 de dezembro").replace("amanhã, 12/18", "sexta-feira, 18 de dezembro");
   const ESTADO = "Em qual estado você mora?";
+  const disse = (em: string, texto: string) => {
+    entra("inbound", texto, RealDate.parse(em));
+    mensagensDoLab.push({ session_id: "s1", role: "user", content: texto, metadata: null, created_at: new Date(RealDate.parse(em)).toISOString() });
+  };
   const duasVezes = () => {
     novo({ dito: { state: "Florida" } }); saiu("2026-12-17T14:00:00-05:00", ESTADO, DE_NOVO);
-    entra("inbound", "tenho 2 filhos", RealDate.parse("2026-12-17T14:05:00-05:00"));
-    mensagensDoLab.push({ session_id: "s1", role: "user", content: "tenho 2 filhos", metadata: null, created_at: "2026-12-17T19:05:00.000Z" });
+    disse("2026-12-17T14:05:00-05:00", "tenho 2 filhos");
     saiu("2026-12-17T14:06:00-05:00", `Proteger os dois é motivo de sobra. ${ESTADO}`, DE_NOVO);
   };
   const citou = (texto: string) => `↩️ Reply menssage: ${DE_NOVO}\n➡️ Message: ${texto}`;
+  const maisOfertas = (n: number) => () => { for (let i = 1; i <= n; i++) { disse(`2026-12-17T14:07:${i}0-05:00`, "esse não dá"); saiu(`2026-12-17T14:07:${i}5-05:00`, DE_NOVO); } };
   const CUSTO = ["Não tem custo nenhum.", DE_NOVO], COM_ESTADO = [`Sem problema! ${ESTADO}`, OUTRA];
-  const turnos: Array<[string, string, string[][], number, string]> = [
+  const turnos: Array<[string, string, string[][], number, string, (() => void)?]> = [
     ["\"hoje não consigo\": lê a oferta nova", "hoje não consigo", [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`],
     ["\"às 8\": lê que esse não tem e o que tem", "às 8", [["Às 8 não tenho.", OUTRA]], 1, `Às 8 não tenho.|${OUTRA}`],
     ["citou a oferta e combinou", citou("hoje não consigo"), [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`],
@@ -406,15 +410,28 @@ async function main() {
     ["insistiu no estado: sai só a pergunta do estado", "hoje não consigo", [COM_ESTADO], 2, `Sem problema!|${OUTRA}`],
     ["perguntou o custo: refaz, e a terceira oferta sai com o fecho dela", "tem algum custo?", [CUSTO], 2, "Não tem custo nenhum."],
     ["o horário citado na resposta é nosso, não dele", citou("tem algum custo?"), [CUSTO], 2, "Não tem custo nenhum."],
+    ["recusou os dois e a IA ia oferecer os mesmos: refaz com outros", "nenhum dos dois", [["Entendi.", DE_NOVO], ["Entendi.", OUTRA]], 2, `Entendi.|${OUTRA}`],
+    ["insistiu nos mesmos: sai inteira, porque \"Entendi.\" sozinho não leva a nada", "nenhum dos dois", [["Entendi.", DE_NOVO]], 2, `Entendi.|${DE_NOVO}`],
+    ["o turno refeito veio falando do lead: fica o rascunho", "nenhum dos dois", [["Entendi.", DE_NOVO], ["O lead disse \"nenhum dos dois\". Preciso perguntar qual horário prefere."]], 2, `Entendi.|${DE_NOVO}`],
+    ["a oferta saiu numa bolha e \"uns 30 minutos\" na outra: \"nenhum dos dois\" responde à oferta", "nenhum dos dois", [["Entendi.", OUTRA]], 1, `Entendi.|${OUTRA}`, () => saiu("2026-12-17T14:06:30-05:00", "É rapidinho, uns 30 minutos.")],
+    ["adiou: não lê a oferta de novo", "vou pensar e te falo amanhã", [["Tranquilo!", DE_NOVO]], 2, "Tranquilo!"],
+    ["4 falas seguidas com oferta: quem está combinando ainda lê a próxima", "hoje não consigo", [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`, maisOfertas(2)],
+    ["5 seguidas: virou laço, e nem ele lê", "hoje não consigo", [["Sem problema!", OUTRA]], 2, "Sem problema!", maisOfertas(3)],
   ];
-  for (const [nome, texto, falas, chamadas, saida] of turnos) {
+  for (const [nome, texto, falas, chamadas, saida, depois] of turnos) {
     const ia = falas.map((f) => ({ message: f.map(daIA) }));
-    duasVezes();
+    const antes = () => { duasVezes(); depois?.(); };
+    antes();
     const l1 = await turno("2026-12-17T14:10:00-05:00", texto, ia);
     t(nome, l1.chamadas === chamadas && l1.enviadas.join("|") === saida, { chamadas: l1.chamadas, enviadas: l1.enviadas, erros: l1.erros });
-    duasVezes();
+    const refeito = [aoModelo[1] ?? ""];
+    antes();
     const l2 = (await noLab(texto, undefined, ia)).r;
     t("  e no laboratório igual", aoModelo.length === chamadas && l2.response?.message?.join("|") === saida, { chamadas: aoModelo.length, r: l2 });
+    if (chamadas < 2) continue;
+    refeito.push(aoModelo[1]);
+    const mesmos = falas[0].includes(DE_NOVO) && texto === "nenhum dos dois";
+    t(`  o recado é o ${mesmos ? "dos mesmos horários" : "de sempre"}, nos dois`, refeito.every((p) => p.includes("repetia os mesmos horários da sua última mensagem") === mesmos && p.includes("PROIBIDO perguntar de novo") === !mesmos));
   }
 
   console.log(`\n${ok} ok · ${fail} falhas`);

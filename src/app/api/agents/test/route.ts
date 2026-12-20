@@ -12,7 +12,7 @@ import { agendaComAusencia, juntarFalas, type AgendaComAusencia } from "@/lib/qu
 import { separarTextoDoLead } from "@/lib/queue/remarcacao-pos-handoff";
 import { tirarLinkRepetido } from "@/lib/queue/link-repeat-guard";
 import { tirarEcoDoInicio } from "@/lib/queue/eco-guard";
-import { tirarMetaLinguagem } from "@/lib/queue/meta-guard";
+import { falaSobreOLead, tirarMetaLinguagem } from "@/lib/queue/meta-guard";
 import { splitLeadOutbound } from "@/lib/ai/message-splitter";
 import { fusoDoEstado, fusoNaFalaDoLead } from "@/lib/queue/lead-timezone";
 import { processWithAI } from "@/lib/ai/openai-client";
@@ -30,7 +30,7 @@ import { horariosJaOferecidos, montarQuantoAntes } from "@/lib/queue/slot-offer-
 import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, type FusoDaConversa, type LugarDoLead } from "@/lib/queue/fuso-do-contato";
 import { aplicarGuardaDeDataLead } from "@/lib/queue/lead-day-guard";
 import { deDataAmericana, formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
-import { turnRepeatVerdict, stripRepeatedAsks } from "@/lib/queue/followup-repeat-guard";
+import { recadoDeRepeticao, stripRepeatedAsks, turnRepeatVerdict } from "@/lib/queue/followup-repeat-guard";
 import { loadLeadHistory, invalidateLeadHistoryCache } from "@/lib/queue/lead-history";
 import { getLeadHistoryConfig } from "@/types/agent";
 import { agendaLiberadaPorEtiqueta, etiquetasDoContato } from "@/lib/queue/booking-tag-gate";
@@ -631,8 +631,10 @@ export async function POST(request: NextRequest) {
   // H88 rodada 2 — paridade com o queue-processor (regra do gate de paridade do
   // CLAUDE.md): 3ª ocorrência da MESMA pergunta na conversa é bloqueada — 1
   // regeneração com diretiva; se repetir, a re-pergunta é removida.
+  const falaDoLead = separarTextoDoLead(message || "");
+  const ultimasFalas = agruparFalas(mensagensDaSessao);
   {
-    const lead = separarTextoDoLead(message || "").proprio;
+    const combinando = { lead: falaDoLead.proprio, falas: ultimasFalas.map((f) => f.texto) };
     const assistantPrior = conversationTurns.filter((t) => t.role === "assistant").map((t) => t.content);
     const bolhasCand = Array.isArray(result.response.message)
       ? result.response.message.filter((m): m is string => typeof m === "string")
@@ -640,7 +642,7 @@ export async function POST(request: NextRequest) {
         ? [String(result.response.message)]
         : [];
     if (bolhasCand.join("").trim() && assistantPrior.length >= 2) {
-      const veredito = turnRepeatVerdict(bolhasCand.join("\n"), assistantPrior, { lead });
+      const veredito = turnRepeatVerdict(bolhasCand.join("\n"), assistantPrior, combinando);
       if (veredito.repeated) {
         const retryRepeat = await processWithAI({
           systemPrompt,
@@ -648,8 +650,7 @@ export async function POST(request: NextRequest) {
           conversationMessages: conversationTurns,
           conversationHistory: "",
           newMessages:
-            message +
-            `\n\n[SISTEMA: você JÁ perguntou isso ${veredito.occurrences} vezes nesta conversa sem resposta: "${(veredito.matched || "").slice(0, 160)}". PROIBIDO perguntar de novo em qualquer formulação. Responda o que o lead trouxe e SIGA o fluxo sem esse dado. Mesmo formato JSON.]`,
+            `${message}\n\n${recadoDeRepeticao(veredito)}`,
           model: config.ai_model || "claude-sonnet-4-6",
           responseSchema,
           priorTurnCount: effectivePriorTurnCount,
@@ -662,11 +663,11 @@ export async function POST(request: NextRequest) {
                 ? [String(retryRepeat.response.message)]
                 : []
             : [];
-        if (retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, { lead }).repeated && retryRepeat.response) {
+        if (retryBolhas.length > 0 && !falaSobreOLead(retryBolhas.join("\n")) && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, combinando).repeated && retryRepeat.response) {
           result.response.message = retryRepeat.response.message;
           if (retryRepeat.response.actions) result.response.actions = retryRepeat.response.actions;
         } else {
-          const strip = stripRepeatedAsks(bolhasCand, assistantPrior, { lead });
+          const strip = stripRepeatedAsks(bolhasCand, assistantPrior, combinando);
           if (strip.stripped && strip.messages.length > 0) result.response.message = strip.messages;
         }
       }
@@ -681,7 +682,7 @@ export async function POST(request: NextRequest) {
       slotsIso: shouldFetchSlots ? (offeredSlotsIsoTeste ?? []) : undefined,
       fusoLista: locationTz,
       fusoLead: fusoLeadTeste?.tz ?? null,
-      mensagemDoLead: separarTextoDoLead(message || "").proprio,
+      mensagemDoLead: falaDoLead.proprio,
       // Paridade: em prod, conversa já agendada não confere oferta (citar a
       // reunião marcada é legítimo). O teste não grava agendamento, então confere sempre.
       pularOferta: false,
@@ -689,8 +690,8 @@ export async function POST(request: NextRequest) {
         agendaAusenciaTeste && agendaAusenciaTeste.ausencias.length > 0
           ? { ausencias: agendaAusenciaTeste.ausencias, tz: fusoLeadTeste?.tz ?? locationTz, rotulo: agendaAusenciaTeste.rotulo }
           : null,
-      citadoPeloLead: separarTextoDoLead(message || "").citado,
-      falasAnteriores: agruparFalas(mensagensDaSessao),
+      citadoPeloLead: falaDoLead.citado,
+      falasAnteriores: ultimasFalas,
       reuniaoMarcada: async () => reuniaoMarcadaTeste,
       preferirTardeNoite: (config as { preferred_time_slot?: string | null }).preferred_time_slot === "afternoon_evening",
       quantoAntes: quantoAntesTeste,

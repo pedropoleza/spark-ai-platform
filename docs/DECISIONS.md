@@ -1948,7 +1948,7 @@ de chegar aqui (`separarTextoDoLead`).
 **Testes:** `scripts/test-h145-so-marca-o-combinado.ts` (120) e as cenas da H145 em
 `scripts/test-h140-turno-completo.ts`. Tirar do código, uma a uma, 145 proteções derruba algum teste em todas.
 
-## H146 (2026-12-20): combinar o horário não conta como pergunta repetida
+## H146 (2026-12-20): com o lead combinando o horário, repetir é oferecer os MESMOS horários
 
 **O que aconteceu.** Na conversa inteira do laboratório, com a oferta já feita duas vezes, o lead disse "Hoje
 não consigo" e leu só "Sem problema!". A IA tinha oferecido outro dia, e a guarda de repetição (H88) apagou a
@@ -1959,24 +1959,42 @@ ficou frequente. Mas o defeito é antigo e de toda a frota. Casos reais:
 - "12:00 pm / Sim" lia "Sem problema! Qual fica melhor pra vocês?".
 - "As 8" lia "Deixa eu confirmar esse horário na agenda…", e a confirmação não vinha.
 
-**Decisão.** A guarda existe para não insistir com quem ignorou a pergunta. Se o lead está tratando do
-horário, ele não ignorou: oferecer, perguntar ou confirmar hora deixa de entrar na conta
-(`turnRepeatVerdict`, opção `lead`).
+**Decisão.** A guarda existe para não insistir com quem ignorou a pergunta. Quem está combinando não ignorou
+(`turnRepeatVerdict`, opções `lead` e `falas`):
 
-1. **Está tratando do horário** (`leadCombinaHorario`): falou de tempo ("hoje", "depois das 6", "sábado", "de
-   folga") ou respondeu, em até 6 palavras, a uma oferta da nossa última mensagem ("sim", "a primeira",
-   "nenhum dos dois"). Vale o que ele escreveu: o trecho nosso que ele cita na resposta, a linha de formulário
-   ("Quando gostaria de conversar?: Esta semana") e a data de nascimento não contam.
-2. **Só a frase de horário é liberada** (`ehDeHorario`). Estado, nome, telefone e trabalho seguem com duas
-   perguntas no máximo, mesmo quando a frase também tem dia e hora ("me passa teu WhatsApp para confirmar
-   segunda às 8").
-3. **O fecho sai junto com a oferta.** Quando a guarda corta a oferta de quem está em outro assunto, "Qual fica
-   melhor?" sozinho não pergunta nada e também sai.
+1. **Está combinando** (`leadCombinaHorario`): falou de tempo ("depois das 6", "sábado", "de folga") ou
+   respondeu, em até 6 palavras, à oferta da nossa última fala ("sim", "a primeira", "nenhum dos dois"). Vale o
+   que ele escreveu, sem o trecho nosso que ele cita, a linha de formulário e a data de nascimento. **Quem adia,
+   recusa ou já marcou não está** ("vou pensar e te falo amanhã", "não quero marcar", "já marcamos"): para ele
+   vale a conta de antes, mesmo citando dia ou hora.
+2. **Os mesmos dias e horas da nossa última fala** (`mesmaOferta`): refaz 1 vez, porque ele já escolheu ou já
+   recusou aqueles. Se a IA insistir, a mensagem sai inteira: "Entendi." sozinho deixa o lead sem saída.
+3. **Outros horários são avanço**: saem, mesmo na terceira vez.
+4. **Teto**: se as nossas 5 últimas falas já ofereciam horário, virou laço e ninguém lê outra oferta. Nas
+   conversas reais, quem estava mesmo combinando chegou a 4 seguidas.
+5. **Só a frase de horário é liberada** (`ehDeHorario`). Estado, nome, telefone, e-mail, idade e endereço seguem
+   com duas perguntas no máximo, mesmo com o dia na frase ("pra confirmar terça às 8, me passa teu email?").
+6. **O fecho sai junto com a oferta.** Quando a guarda corta a oferta de quem está em outro assunto, o "Qual fica
+   melhor?" logo depois dela não pergunta nada e também sai.
 
-**Conferido em conversas reais.** Dos 179 turnos que a guarda refez ou cortou em 75 dias, 36 passam a sair
-inteiros. Lidos um a um: em 35 o lead falava de horário; no outro, a mensagem era o texto pronto do anúncio. Os
-143 que continuam presos são e-mail, telefone, nome, "manda o preço antes", "tem algum custo?".
+**O recado do turno refeito.** O primeiro texto dizia "o lead acabou de responder... se ele escolheu um". Para
+quem respondia só "pode ser", a IA devolvia o raciocínio no lugar da mensagem ("O lead disse "pode ser" sem
+especificar qual dos dois horários. Preciso perguntar...") em 4 de 20, e o recado do H88 em 1 de 20. Sem recado,
+nenhuma vez em 13.165 turnos do laboratório. O texto final não chama a pessoa de lead e diz o que fazer na
+dúvida: 0 de 36. Como trava, turno refeito que fala "o lead" é descartado (`falaSobreOLead`).
 
-**Testes.** `scripts/test-h146-combinar-horario.ts` (57), os 34 de `test-followup-repeat-guard.ts` e 14 turnos
-inteiros em `test-h140-turno-completo.ts`, na produção e no laboratório. 31 proteções desligadas uma a uma,
-todas percebidas.
+**A primeira versão foi barrada na revisão independente.** Ela liberava toda frase de horário: quem dizia "vou
+pensar e te falo amanhã" lia 8 ofertas em vez de 4, e quem já tinha escolhido era perguntado de novo. Os casos
+da revisão viraram teste.
+
+**Conferido em conversas reais.** São os 179 turnos em que a guarda agiu em 75 dias. O rascunho barrado não
+ficava guardado, então o replay julga a frase nossa que ele repetia. Em 47 o lead estava combinando: 17 saem, 17
+são refeitos com o recado novo e 13 continuam barrados, porque a frase pedia outro dado. Dos outros 132, lidos um
+a um, nenhum combinava horário (dois vieram com o texto cortado). A partir de agora o registro leva o `rascunho`.
+
+**Limites conhecidos.** Duas respostas citadas no mesmo lote, formulário sem "?:" e texto de PDF podem contar como
+fala do lead; "não" sozinho fica na conta de antes. Nos três primeiros, o teto é o que segura.
+
+**Testes.** `scripts/test-h146-combinar-horario.ts` (197), os 34 de `test-followup-repeat-guard.ts` e 14
+situações de turno inteiro em `test-h140-turno-completo.ts`, na produção e no laboratório. 293 trechos desligados
+um a um, todos percebidos.
