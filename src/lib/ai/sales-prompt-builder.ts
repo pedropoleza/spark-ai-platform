@@ -742,6 +742,8 @@ function textoDaOrdem({ opcoes: [a, b], mesmoDia }: NonNullable<QuantoAntes["ord
   const ambigua = a.segundaFeira && !b.segundaFeira;
   const [nome1, nome2] = ambigua ? ["1ª opção", "2ª opção"] : ['"a primeira"', '"a segunda"'];
   const livres = !!a.fala && !!b.fala;
+  // Com o start_time: só com a fala, o modelo voltava à lista para copiar a hora e pegava a primeira linha dela.
+  const qual = ({ fala, iso }: typeof a) => (fala ? `${fala}, start_time ${iso}` : "já não está livre");
   const aceite = faltam.length > 0
     ? `o horário é esse, sem oferecer de novo. Ainda falta: ${faltam.join(", ")}. Se ele não disse na conversa e você perguntou menos de 2 vezes, faça só essa pergunta, repetindo o dia e a hora que ele escolheu; senão, agende assim mesmo.`
     : ctx.config.post_booking?.require_contact_before_booking
@@ -754,8 +756,8 @@ function textoDaOrdem({ opcoes: [a, b], mesmoDia }: NonNullable<QuantoAntes["ord
     : mesmoDia ? " Se ele disser só o dia, não escolheu: os dois são no mesmo dia, pergunte a hora."
     : "";
   return `SUA ÚLTIMA MENSAGEM ofereceu dois horários${livres ? ", e os dois ainda estão livres" : ""}. Na ordem em que o lead leu:
-- ${nome1} = ${a.fala ?? "já não está livre"}
-- ${nome2} = ${b.fala ?? "já não está livre"}
+- ${nome1} = ${qual(a)}
+- ${nome2} = ${qual(b)}
 Se ele escolheu ${livres ? "um dos dois" : "o que está livre"}, ${aceite}${livres ? "" : " Se escolheu o outro, diga em 1 frase que esse já não dá e ofereça as opções abaixo, sem agendar neste turno."}${nota}`;
 }
 

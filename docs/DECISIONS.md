@@ -1691,8 +1691,8 @@ a oferta já não era o par mais próximo de agora (o lead respondeu mais tarde,
 modelo.** O prompt do turno ganha, antes das 2 opções de agora:
 
 > SUA ÚLTIMA MENSAGEM ofereceu dois horários, e os dois ainda estão livres. Na ordem em que o lead leu:
-> - "a primeira" = segunda-feira, 21 de dezembro, às 11 da manhã ET
-> - "a segunda" = segunda-feira, 21 de dezembro, às 6 da noite ET
+> - "a primeira" = segunda-feira, 21 de dezembro, às 11 da manhã ET, start_time 2026-12-21T11:00:00-05:00
+> - "a segunda" = segunda-feira, 21 de dezembro, às 6 da noite ET, start_time 2026-12-21T18:00:00-05:00
 
 1. **Na dúvida, silêncio** (`ordemDaOferta`, em `slot-offer-guard.ts`). Só conta a oferta sem nada a
    interpretar: dois horários ligados por "ou", nenhuma outra hora na mensagem, nenhum dia que não seja o
@@ -1721,18 +1721,26 @@ lead. "A primeira, mas só mês que vem" saía marcada, "a primeira opção" res
 também, e a guarda de repetição perdia o limite para todos os agentes. Dizer ao modelo um fato sobre o
 nosso próprio texto resolveu com menos código.
 
-**Medido no laboratório, no lugar exato do prompt** (`config_override.como_propor`), com as instruções que
-estão no ar e o texto final:
+**Medido no laboratório, no lugar exato do prompt** (`config_override.como_propor`), com as instruções da
+Bruna e do Bruno que entraram no ar na mesma noite (as 2 opções mais próximas, mesmo no mesmo dia):
 
 | | antes | depois |
 |---|---|---|
 | Bruna, 46 respostas diferentes, 2 vezes cada | 41 de 92 | 84 de 92 |
 | Bruno, com a opção ligada, 10 respostas, 3 vezes cada | 14 de 30 | 30 de 30 |
 
-Nenhuma das 46 piorou. As 8 que sobraram são 4 casos que falham igual hoje: os três dos limites abaixo e
-"Segunda está ótimo" quando só uma das duas cai na segunda, em que ela confirma a hora em vez de marcar. A
-mesma linha colada no fim das instruções, ou depois das opções, dava outro resultado: redação de prompt se
-mede no lugar em que ela vai ficar.
+Nenhuma das 46 piorou, e no código publicado a bateria deu os mesmos 84 de 92. As 8 que sobraram são 4
+casos que falham igual sem esta mudança: os três dos limites abaixo e "Segunda está ótimo" quando só uma das
+duas cai na segunda, em que ela confirma a hora em vez de marcar. A mesma linha colada no fim das instruções,
+ou depois das opções, dava outro resultado: redação de prompt se mede no lugar em que ela vai ficar.
+
+**O conserto da mesma noite: cada opção leva o start_time.** A conversa inteira, do "oi" ao agendamento,
+mostrou o que a bateria não cobria: para a lead da Califórnia, que ouviu "10 da manhã ou 6 da noite", "a
+primeira opção" marcava as 8 da manhã em 8 de 8. Às 11 da conta são 8 da manhã lá, cedo demais para oferecer,
+mas é o primeiro horário da lista, e o modelo voltava à lista para copiar a hora. Nos casos de antes a
+primeira oferecida era também a primeira da lista, e o erro não tinha como aparecer. Com o start_time junto
+de cada opção: 21 de 21 na Califórnia (eram 14 de 21) e nenhum dos outros casos piorou (97 de 106 na Bruna,
+26 de 26 no Bruno). Caso de teste em que o certo e o padrão dão a mesma resposta não prova nada.
 
 **Leitura das nossas ofertas:** das 826 mensagens reais com 2 horas ou mais (90 dias), 672 têm ordem e
 nenhuma saiu errada, nem tirando da agenda um horário de cada vez. As outras ficam com o texto de antes.
@@ -1746,7 +1754,7 @@ para todos os agentes ("entre meio-dia e meia-noite" virava 12:30).
 - Se a nossa última mensagem não é a oferta ("É por Zoom. Prefere vídeo ou ligação?", ou duas opções de
   seguro), não há ordem, e "a primeira opção" ainda pode virar o primeiro horário, como antes.
 
-**Testes:** `scripts/test-h142-ordem-da-oferta.ts` (84) e `scripts/test-h140-turno-completo.ts` (55, com a
-citação de mensagem, a reunião marcada pela equipe e a paridade entre produção e laboratório). 55 travas
+**Testes:** `scripts/test-h142-ordem-da-oferta.ts` (85) e `scripts/test-h140-turno-completo.ts` (55, com a
+citação de mensagem, a reunião marcada pela equipe e a paridade entre produção e laboratório). 57 travas
 desligadas, uma por vez, todas pegas. Prompts e guardas idênticos nos 36 agentes, e 1.934 mensagens reais com
 horário passam pelas guardas sem diferença.
