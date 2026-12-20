@@ -3,7 +3,7 @@ import { getTimezoneFromState, getCurrentTimeInTimezone } from "@/lib/utils/time
 import { diferencaMinutos, mesmoFuso, siglaDoFuso } from "@/lib/queue/lead-timezone";
 import { RUNTIME_DATA_AMERICANA } from "@/lib/queue/data-americana";
 import { PREFERENCIA_QUANTO_ANTES } from "@/lib/queue/quanto-antes";
-import type { QuantoAntes } from "@/lib/queue/slot-offer-guard";
+import { linhasDaOrdem, segundaAmbigua, type OrdemDaOferta, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
 import { rotuloDoSlot } from "@/lib/queue/lead-day-guard";
 import { buildCalendarGrounding } from "@/lib/account-assistant/calendar-grounding";
 import { composePersonalityProfile } from "@/lib/ai/behavior-blocks";
@@ -737,13 +737,11 @@ function faltaParaAgendar(ctx: PromptContext, pending: readonly string[]): strin
  * modelo lia "a segunda" como segunda-feira, e "a primeira" como a primeira das opções de agora.
  * Só diz o que NÓS escrevemos: se o lead escolheu, e qual, continua com o modelo.
  */
-function textoDaOrdem({ opcoes: [a, b], mesmoDia }: NonNullable<QuantoAntes["ordem"]>, ctx: PromptContext, faltam: readonly string[]): string {
-  // Só a 1ª cai na segunda-feira: "a segunda" pode ser as duas coisas, e quem sabe é o lead.
-  const ambigua = a.segundaFeira && !b.segundaFeira;
-  const [nome1, nome2] = ambigua ? ["1ª opção", "2ª opção"] : ['"a primeira"', '"a segunda"'];
+function textoDaOrdem(ordem: OrdemDaOferta, ctx: PromptContext, faltam: readonly string[]): string {
+  const { opcoes: [a, b], mesmoDia } = ordem;
+  const ambigua = segundaAmbigua(ordem);
   const livres = !!a.fala && !!b.fala;
-  // Com o start_time: só com a fala, o modelo voltava à lista para copiar a hora e pegava a primeira linha dela.
-  const qual = ({ fala, iso }: typeof a) => (fala ? `${fala}, start_time ${iso}` : "já não está livre");
+  const aviso = a.fala && !ordem.primeiraDaLista ? " (a 1ª opção dele NÃO é o primeiro horário da lista acima)" : "";
   const aceite = faltam.length > 0
     ? `o horário é esse, sem oferecer de novo. Ainda falta: ${faltam.join(", ")}. Se ele não disse na conversa e você perguntou menos de 2 vezes, faça só essa pergunta, repetindo o dia e a hora que ele escolheu; senão, agende assim mesmo.`
     : ctx.config.post_booking?.require_contact_before_booking
@@ -755,9 +753,8 @@ function textoDaOrdem({ opcoes: [a, b], mesmoDia }: NonNullable<QuantoAntes["ord
     : mesmoDia && a.segundaFeira ? ' "A segunda" é a segunda opção. Já "na segunda" ou "segunda está bom" é só o dia, e os dois são nesse dia: pergunte a hora.'
     : mesmoDia ? " Se ele disser só o dia, não escolheu: os dois são no mesmo dia, pergunte a hora."
     : "";
-  return `SUA ÚLTIMA MENSAGEM ofereceu dois horários${livres ? ", e os dois ainda estão livres" : ""}. Na ordem em que o lead leu:
-- ${nome1} = ${qual(a)}
-- ${nome2} = ${qual(b)}
+  return `SUA ÚLTIMA MENSAGEM ofereceu dois horários${livres ? ", e os dois ainda estão livres" : ""}. Na ordem em que o lead leu${aviso}:
+${linhasDaOrdem(ordem)}
 Se ele escolheu ${livres ? "um dos dois" : "o que está livre"}, ${aceite}${livres ? "" : " Se escolheu o outro, diga em 1 frase que esse já não dá e ofereça as opções abaixo, sem agendar neste turno."}${nota}`;
 }
 

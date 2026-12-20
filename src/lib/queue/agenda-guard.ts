@@ -20,14 +20,18 @@
  *    agenda mexida quando ELE escolheu o horário novo (escolha-de-horario.ts). Sem
  *    escolha a ação sai do turno; se o texto afirma a mudança, refaz 1 vez e, se
  *    insistir, vira pergunta.
+ * 5. Marcar o que ninguém combinou (H145): depois de oferecer dois horários, o agente do quanto
+ *    antes só marca um terceiro se o lead pediu. "A primeira" de um lead da Califórnia virava o
+ *    primeiro horário da LISTA, 8 da manhã dele, que ele nunca leu. Refaz 1 vez com as duas
+ *    opções; se insistir, não marca e pergunta.
  */
 
 import type { AIResponse, AIAction } from "@/types/ai";
 import { datasOferecidasNaAusencia, type Ausencia } from "@/lib/queue/ausencia-lead";
 import { conferirConversaoDeFuso } from "@/lib/queue/conversao-fuso-guard";
-import { falaDeRecusa, leadEscolheuHorario, relogioDaConta, relogioNoFuso, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
+import { falaDeRecusa, leadEscolheuHorario, leadPediuOutroHorario, relogioDaConta, relogioNoFuso, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
 import { lerDatas } from "@/lib/queue/datas-lead";
-import { conferirOfertasDeHorario, lerDias, lerHoras, ofertaDeterministica, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
+import { conferirOfertasDeHorario, lerDias, lerHoras, linhasDaOrdem, ofertaDeterministica, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
 import {
   diferencaMinutos,
   fusoNaFalaDoLead,
@@ -56,8 +60,8 @@ export interface AgendaGuardInput {
   /** Conversa já agendada e o turno não reagenda: não confere oferta (citar a reunião marcada é legítimo). */
   pularOferta: boolean;
   preferirTardeNoite?: boolean;
-  /** H140: o agente oferece as opções mais próximas. */
-  quantoAntes?: Pick<QuantoAntes, "antecedenciaMin" | "jaOferecidos"> | null;
+  /** H140: o agente oferece as opções mais próximas. H145: `ordem` são as duas que o lead acabou de ler. */
+  quantoAntes?: (Pick<QuantoAntes, "antecedenciaMin" | "jaOferecidos"> & Partial<Pick<QuantoAntes, "ordem">>) | null;
   agora?: Date;
   /**
    * H129: reunião FUTURA do lead, a que uma ação de agenda moveria. Só é consultada
@@ -83,7 +87,7 @@ export interface AgendaGuardResult {
   regenerou: boolean;
   /** Oferta trocada pela determinística ou frase removida. */
   ofertaSubstituida: boolean;
-  /** Agendamento retirado porque o fuso não batia. */
+  /** Agendamento retirado: o fuso não batia, ou o lead não leu nem pediu o horário (H145). */
   agendamentoRetirado: boolean;
   /** H129: reunião que ia ser movida sem o lead escolher (a ação saiu do turno). */
   movimentoRetirado: { reuniao: string; tentou: string[] } | null;
@@ -220,9 +224,9 @@ interface MoverSemEscolha {
   reuniaoIso: string;
 }
 
-/** O horário que seria gravado é o da reunião que já existe? (o offset do modelo não vale, H66) */
-function mesmoHorarioDaReuniao(startIso: string, reuniaoIso: string, input: AgendaGuardInput): boolean {
-  const instante = Date.parse(reuniaoIso);
+/** O horário que seria gravado é este outro? (o offset do modelo não vale, H66) */
+function mesmoHorario(startIso: string, outroIso: string, input: AgendaGuardInput): boolean {
+  const instante = Date.parse(outroIso);
   if (isNaN(instante)) return false;
   if (Math.abs(Date.parse(startIso) - instante) < 60_000) return true;
   const a = relogioDaConta(startIso, input.fusoLista, input.slotsIso);
@@ -245,7 +249,7 @@ async function moverSemEscolha(
   if (!marcada) return null;
   const ruins = acoes.filter(
     (a) =>
-      !mesmoHorarioDaReuniao(a.start_time!, marcada.inicioIso, input) &&
+      !mesmoHorario(a.start_time!, marcada.inicioIso, input) &&
       !leadEscolheuHorario({
         mensagem: input.mensagemDoLead,
         citado: input.citadoPeloLead,
@@ -259,6 +263,36 @@ async function moverSemEscolha(
       }).escolheu,
   );
   return ruins.length > 0 ? { acoes: ruins, reuniaoIso: marcada.inicioIso } : null;
+}
+
+/**
+ * H145: ações que marcariam um horário que não é nenhum dos dois que o lead acabou de ler, sem ele
+ * ter pedido. Com reunião já marcada quem decide é a guarda 4.
+ */
+async function marcarSemCombinar(
+  r: AIResponse,
+  input: AgendaGuardInput,
+  reuniao: () => Promise<{ inicioIso: string } | null>,
+): Promise<AIAction[]> {
+  if (!input.quantoAntes?.ordem) return [];
+  const opcoesIso = input.quantoAntes.ordem.opcoes.flatMap((o) => (o.iso ? [o.iso] : []));
+  const ruins = acoesDeAgenda(r).filter((a) => {
+    const eEste = (iso: string) => mesmoHorario(a.start_time!, iso, input);
+    return (
+      !opcoesIso.some(eEste) &&
+      !leadPediuOutroHorario({
+        mensagem: input.mensagemDoLead,
+        startIso: a.start_time!,
+        fusoLista: input.fusoLista,
+        fusoLead: input.fusoLead,
+        slotsIso: input.slotsIso,
+        opcoesIso,
+        jaOferecido: input.quantoAntes!.jaOferecidos.some(eEste),
+        agora: input.agora ?? new Date(),
+      })
+    );
+  });
+  return ruins.length > 0 && !(await reuniao()) ? ruins : [];
 }
 
 const RE_AFIRMA =
@@ -397,8 +431,10 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
     mover = null;
   }
 
+  let semCombinar = await marcarSemCombinar(resposta, input, reuniao);
+
   let regenerou = false;
-  if (diag.invalidas.length > 0 || diag.fusoErrado || diag.manhaDoLead.length > 0 || mover) {
+  if (diag.invalidas.length > 0 || diag.fusoErrado || diag.manhaDoLead.length > 0 || mover || semCombinar.length > 0) {
     const partes: string[] = [];
     if (diag.manhaDoLead.length > 0 && diag.invalidas.length === 0) {
       const maisProximas = input.quantoAntes ? ofertaDoTurno(input) : null;
@@ -438,17 +474,25 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
         } Se oferecer horário, no máximo 2 da lista e como PERGUNTA. A agenda só muda quando ele disser qual horário quer.`,
       );
     }
+    if (semCombinar.length > 0) {
+      partes.push(
+        `você agendou ${semCombinar.map((a) => rotulo(a.start_time!)).join(" e ")}, e esse horário o lead não leu nem pediu. O que ele acabou de ler, nesta ordem:
+${linhasDaOrdem(input.quantoAntes!.ordem!)}
+Se ele escolheu uma das duas, agende exatamente o start_time dela e confirme esse dia e hora. Se ele pediu outra coisa, NÃO agende neste turno: ofereça no máximo 2 horários da lista, como pergunta.`,
+      );
+    }
     const nova = await input.regenerar(`[SISTEMA: ${partes.join(" ")} Mesmo formato JSON.]`);
     if (nova) {
       regenerou = true;
       const d2 = diagnosticar(nova, input);
       notas.push(
-        `refeito: ${diag.invalidas.length} oferta(s) inválida(s)${diag.fusoErrado ? " + fuso do agendamento" : ""}${diag.manhaDoLead.length ? (input.quantoAntes ? " + cedo demais no horário do lead" : " + manhã no horário do lead") : ""}${mover ? " + reunião movida sem o lead escolher" : ""}`,
+        `refeito: ${diag.invalidas.length} oferta(s) inválida(s)${diag.fusoErrado ? " + fuso do agendamento" : ""}${diag.manhaDoLead.length ? (input.quantoAntes ? " + cedo demais no horário do lead" : " + manhã no horário do lead") : ""}${mover ? " + reunião movida sem o lead escolher" : ""}${semCombinar.length > 0 ? ` + ${semCombinar.map((a) => rotulo(a.start_time!)).join(" e ")}, que o lead não leu nem pediu` : ""}`,
       );
       resposta = { ...nova, message: d2.messages };
       if (d2.conversoes.length > 0) notas.push(...d2.conversoes.map((c) => `fuso (refeito): ${c}`));
       if (d2.correcoes.length > 0) notas.push(...d2.correcoes.map((c) => `oferta (refeito): ${c}`));
       mover = await moverSemEscolha(resposta, input, reuniao);
+      semCombinar = await marcarSemCombinar(resposta, input, reuniao);
       diag = mover ? semOfertaDaAcao(d2) : d2;
     }
   }
@@ -498,6 +542,18 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
     if (resposta.conversation_status === "booked") resposta.conversation_status = "active";
     agendamentoRetirado = true;
     notas.push("agendamento retirado: o fuso não batia com o horário que o lead disse");
+  }
+  // H145: insistiu. Com os dois horários na frente de novo, quem escolhe é o lead.
+  const sobrou = semCombinar.filter((a) => resposta.actions?.includes(a));
+  if (sobrou.length > 0) {
+    const livres = input.quantoAntes!.ordem!.opcoes.flatMap((o) => (o.fala ? [o.fala] : []));
+    resposta.actions = resposta.actions!.filter((a) => !sobrou.includes(a));
+    resposta.message = [
+      `Só para eu marcar certinho: ${livres.length > 1 ? `qual fica melhor, ${livres.join(" ou ")}` : `posso confirmar ${livres[0]}`}? Se preferir outro, me diga o dia e a hora.`,
+    ];
+    if (resposta.conversation_status === "booked") resposta.conversation_status = "active";
+    agendamentoRetirado = true;
+    notas.push("agendamento retirado: o lead não leu nem pediu esse horário");
   }
   // H129: insistiu em mover (ou refez sem a ação, mas com "fechado para sexta"): a
   // ação sai e a afirmação vira pergunta.

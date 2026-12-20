@@ -535,9 +535,29 @@ export function ordemDaOferta(
 
 interface OpcaoDaOrdem {
   fala: string | null;
-  /** O start_time dela. Sem ele, para o lead da Califórnia "a primeira" virava a primeira da lista. */
   iso: string | null;
   segundaFeira: boolean;
+}
+
+/** As duas opções da nossa última fala, na ordem em que o lead leu (`fala` e `iso` null = já não está livre). */
+export interface OrdemDaOferta {
+  opcoes: [OpcaoDaOrdem, OpcaoDaOrdem];
+  mesmoDia: boolean;
+  /** A 1ª opção é também o primeiro horário da lista do turno? Na Califórnia não: a lista começa às 8 da manhã dele. */
+  primeiraDaLista: boolean;
+}
+
+/** Só a 1ª cai na segunda-feira: "a segunda" pode ser a 2ª opção ou o dia, e quem sabe é o lead. */
+export const segundaAmbigua = ({ opcoes: [a, b] }: OrdemDaOferta): boolean => a.segundaFeira && !b.segundaFeira;
+
+/**
+ * As duas opções, uma por linha, com o start_time de cada uma. O nome começa por "1ª opção" porque
+ * "a primeira" sozinho o modelo lia como a primeira linha da LISTA (lead da Califórnia, 19/12/2026).
+ * Com "a segunda" ambígua nenhuma leva o apelido: só na 1ª, "a segunda opção" também virava dúvida.
+ */
+export function linhasDaOrdem(ordem: OrdemDaOferta): string {
+  const nomes = segundaAmbigua(ordem) ? ["1ª opção", "2ª opção"] : ['1ª opção ("a primeira")', '2ª opção ("a segunda")'];
+  return ordem.opcoes.map(({ fala, iso }, i) => `- ${nomes[i]} = ${fala ? `${fala}, start_time ${iso}` : "já não está livre"}`).join("\n");
 }
 
 /** O que o turno de um agente do quanto antes sabe sobre a oferta (prompt e guarda). */
@@ -548,8 +568,8 @@ export interface QuantoAntes {
   opcoes: string[];
   /** Da última oferta, o que ainda está livre, quando difere de `opcoes`; null = nada a lembrar. */
   ultimaOferta: string[] | null;
-  /** H142: as duas opções da nossa última fala, na ordem em que o lead leu (`fala` null = já não está livre); null = na dúvida. */
-  ordem: { opcoes: [OpcaoDaOrdem, OpcaoDaOrdem]; mesmoDia: boolean } | null;
+  /** H142: null = na dúvida. */
+  ordem: OrdemDaOferta | null;
   /** ISO do que já oferecemos e ainda está livre. */
   jaOferecidos: readonly string[];
 }
@@ -586,13 +606,17 @@ export function montarQuantoAntes(p: {
     ...base,
     opcoes: falar(novas),
     ultimaOferta: ultima && ultima.join() !== novas.join() ? falar(ultima) : null,
-    ordem: lidas && ordemFalada(lidas, p.fusoLista, p.fusoLead),
+    ordem: lidas && ordemFalada(lidas, p.slotsIso, p.fusoLista, p.fusoLead),
   };
 }
 
-function ordemFalada([a, b]: [OpcaoLida, OpcaoLida], fusoLista: string, fusoLead: string | null): NonNullable<QuantoAntes["ordem"]> {
+function ordemFalada([a, b]: [OpcaoLida, OpcaoLida], slotsIso: readonly string[], fusoLista: string, fusoLead: string | null): OrdemDaOferta {
   const opcao = ({ iso, dia }: OpcaoLida): OpcaoDaOrdem => ({ fala: iso && falarHorario(iso, fusoLista, fusoLead), iso, segundaFeira: diaDaSemana(dia) === 1 });
-  return { opcoes: [opcao(a), opcao(b)], mesmoDia: chave(a.dia, 0, 0) === chave(b.dia, 0, 0) };
+  return {
+    opcoes: [opcao(a), opcao(b)],
+    mesmoDia: chave(a.dia, 0, 0) === chave(b.dia, 0, 0),
+    primeiraDaLista: !!a.iso && slotsIso.every((s) => !(Date.parse(s) < Date.parse(a.iso!))),
+  };
 }
 
 export { horaFalada };

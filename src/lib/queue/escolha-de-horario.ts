@@ -94,6 +94,25 @@ export function relogioNoFuso(instante: Date, tz: string): Relogio {
   return { y: g("year"), m: g("month"), d: g("day"), h: g("hour") % 24, min: g("minute") };
 }
 
+/** O mesmo instante no relógio do lead; null = ele está no fuso da conta, ou não se sabe. */
+function relogioDoLead(conta: Relogio, fusoLista: string, fusoLead?: string | null): Relogio | null {
+  if (!fusoLead || fusoLead === fusoLista) return null;
+  return somaMinutos(conta, diferencaMinutos(fusoLista, fusoLead, new Date(Date.UTC(conta.y, conta.m - 1, conta.d, conta.h, conta.min))));
+}
+
+/** Este é o único horário livre do dia dele? */
+function unicoDoDia(r: Relogio, slotsIso: readonly string[], fusoLista: string): boolean {
+  const doDia = new Set(
+    slotsIso
+      .map((s) => new Date(s))
+      .filter((d) => !isNaN(d.getTime()))
+      .map((d) => relogioNoFuso(d, fusoLista))
+      .filter((x) => mesmoDia(x, r))
+      .map((x) => `${x.h}:${x.min}`),
+  );
+  return doDia.size === 1 && doDia.has(`${r.h}:${r.min}`);
+}
+
 /** Minúsculas, sem acento, abreviações do WhatsApp; a pontuação fica (separa as orações). */
 export function normalizarFala(t: string): string {
   return String(t ?? "")
@@ -195,7 +214,7 @@ export function horasDitas(oracao: string): HoraDita[] {
     as || meia || per ? ` as ${NUMERO_POR_EXTENSO[nome]}${meia ? ":30" : ""}${per && !/hora/.test(per) ? per : ""} ` : m0,
   );
   const re =
-    /(?<![a-z\d$.,\/-])(\d{1,2})(?:\s?[:h.]\s?(\d{2}))?(?![\d\/])\s*((?:a\.?m\.?|p\.?m\.?|h(?:rs?|s)?|horas?)(?![a-z\d]))?(?:\s*(?:da|de|a)\s+(manha|tarde|noite))?(\s+e\s+meia)?/g;
+    /(?<![a-z\d$.,\/-])(\d{1,2})(?:\s?[:h.]\s?(\d{2}))?(?![\d\/])\s*((?:a\.?m\.?|p\.?m\.?|h(?:rs?|s)?|horas?)(?![a-z\d]))?(?:\s*(?:da|de|a)\s+(manha|tarde|noite))?(\s*\be\s+meia\b)?/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(t)) !== null) {
     const h = parseInt(m[1], 10);
@@ -266,6 +285,9 @@ function horaBate(hs: HoraDita[], alvos: Relogio[], oferecido: boolean): boolean
   );
 }
 
+/** Sobra alguma coisa para julgar? (`fala` já normalizada, sem marcador de mídia) */
+const temFala = (fala: string) => !!fala.replace(/[^\p{L}\p{N}👍👌✅🙌🤝]/gu, "");
+
 /**
  * O horário `startIso` foi escolhido pelo lead? `via` diz por onde. Fala vazia ou
  * só com marcador de mídia não dá para julgar: conta como escolhido (o guarda não
@@ -275,14 +297,12 @@ export function leadEscolheuHorario(p: EscolhaInput): { escolheu: boolean; via: 
   const conta = relogioDaConta(p.startIso, p.fusoLista, p.slotsIso);
   if (!conta) return { escolheu: true, via: "sem_texto" };
   const reuniao = p.reuniaoIso ? relogioDaReuniao(p.reuniaoIso, p.fusoLista) : null;
-  const instante = new Date(Date.UTC(conta.y, conta.m - 1, conta.d, conta.h, conta.min));
-  const noLead =
-    p.fusoLead && p.fusoLead !== p.fusoLista ? somaMinutos(conta, diferencaMinutos(p.fusoLista, p.fusoLead, instante)) : null;
+  const noLead = relogioDoLead(conta, p.fusoLista, p.fusoLead);
   const alvos = noLead ? [conta, noLead] : [conta];
   const hoje = relogioNoFuso(p.agora, p.fusoLead || p.fusoLista);
 
   const fala = normalizarFala(semMarcadores(p.mensagem));
-  if (!fala.replace(/[^\p{L}\p{N}👍👌✅🙌🤝]/gu, "")) return { escolheu: true, via: "sem_texto" };
+  if (!temFala(fala)) return { escolheu: true, via: "sem_texto" };
 
   const partes = oracoes(fala);
   const boas = partes.filter((o) => !o.recusa && !o.hesita).map((o) => o.texto);
@@ -321,17 +341,7 @@ export function leadEscolheuHorario(p: EscolhaInput): { escolheu: boolean; via: 
     return { escolheu: true, via: "periodo_ofertado" };
   }
   // 5. O dia que ele disse só tem este horário livre (agenda de horário único).
-  if (citaDia && p.slotsIso) {
-    const doDia = new Set(
-      p.slotsIso
-        .map((s) => new Date(s))
-        .filter((d) => !isNaN(d.getTime()))
-        .map((d) => relogioNoFuso(d, p.fusoLista))
-        .filter((r) => mesmoDia(r, conta))
-        .map((r) => `${r.h}:${r.min}`),
-    );
-    if (doDia.size === 1 && doDia.has(`${conta.h}:${conta.min}`)) return { escolheu: true, via: "unico_horario_do_dia" };
-  }
+  if (citaDia && p.slotsIso && unicoDoDia(conta, p.slotsIso, p.fusoLista)) return { escolheu: true, via: "unico_horario_do_dia" };
   // 6. "No mesmo horário", no dia que ele disse.
   if (citaDia && reuniao && reuniao.h === conta.h && reuniao.min === conta.min && /\bmesm[oa]s?\s+(?:hora|horario)/.test(fala)) {
     return { escolheu: true, via: "mesmo_horario" };
@@ -344,6 +354,42 @@ export function leadEscolheuHorario(p: EscolhaInput): { escolheu: boolean; via: 
     }
   }
   return { escolheu: false, via: null };
+}
+
+// "Opção 1", "a 1ª" e o "2" sozinho são o número da opção, não a hora; "a segunda" também não é o dia.
+const NOME_DA_OPCAO = /\b(?:opcao|opcion|option|alternativa|numero)\s*[12]\b|(?<!\d)[12]\s*[ªº°]|^\W*[12]\W*$|\ba segunda\b(?![\s-]*feira)/g;
+
+/**
+ * H145: o agente vai marcar `startIso`, que NÃO é nenhum dos dois horários que o lead acabou de
+ * ler. Foi o lead que pediu? "Ok" e "a primeira" falam do que ele leu, então aqui só valem a hora
+ * dita por ele e o dia que só tem este horário livre ou em que a gente já tinha oferecido este.
+ * A hora de uma das duas opções, dita sem outro dia, é a opção: o lead da Califórnia que leu "às 2
+ * da tarde no seu horário (5 PM ET)" e respondeu "às 2" não pediu as 2 da tarde da conta.
+ */
+export function leadPediuOutroHorario(
+  p: Pick<EscolhaInput, "mensagem" | "startIso" | "fusoLista" | "fusoLead" | "slotsIso" | "agora"> & {
+    /** As duas opções, sem a que já não está livre. */
+    opcoesIso: readonly string[];
+    jaOferecido: boolean;
+  },
+): boolean {
+  const conta = relogioDaConta(p.startIso, p.fusoLista, p.slotsIso);
+  const fala = normalizarFala(semMarcadores(p.mensagem));
+  if (!conta || !temFala(fala)) return true;
+  const noLead = (r: Relogio) => relogioDoLead(r, p.fusoLista, p.fusoLead) ?? r;
+  const alvos = [conta, noLead(conta)];
+  const hoje = relogioNoFuso(p.agora, p.fusoLead || p.fusoLista);
+  const opcoes = p.opcoesIso.map((s) => relogioNoFuso(new Date(s), p.fusoLista));
+
+  const ditas = oracoes(fala.replace(NOME_DA_OPCAO, " ")).filter((o) => !o.recusa).map((o) => o.texto);
+  const citou = (r: Relogio) => ditas.some((o) => citaODia(o, r, hoje));
+  const semOutroDia = (r: Relogio) => citou(r) || !ditas.some(citaAlgumDia);
+  const bate = (x: HoraDita, r: Relogio) => x.leituras.includes(r.h) && x.min === r.min;
+  const horaDaOpcao = (x: HoraDita) => opcoes.some((r) => bate(x, noLead(r)) && semOutroDia(r));
+  if (ditas.flatMap(horasDitas).some((x) => !horaDaOpcao(x) && alvos.some((r) => bate(x, r) && semOutroDia(r)))) return true;
+
+  if (!alvos.some(citou) || opcoes.some((r) => mesmoDia(r, conta))) return false;
+  return p.jaOferecido || unicoDoDia(conta, p.slotsIso ?? [], p.fusoLista);
 }
 
 /** "hoje" e "amanhã" de uma bolha que não saiu no dia da fala viram a data certa. */
