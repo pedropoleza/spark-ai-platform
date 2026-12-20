@@ -70,7 +70,7 @@ const ehDecisaoDoCrm = (e: unknown) => {
 };
 
 /** Repete `fn` até dar certo ou o prazo acabar; aí lança o último erro. */
-async function insistir<T>(fn: (sinal: AbortSignal) => Promise<T>, prazoMs: number): Promise<T> {
+export async function insistir<T>(fn: (sinal: AbortSignal) => Promise<T>, prazoMs: number): Promise<T> {
   const fim = Date.now() + prazoMs;
   for (;;) {
     try {
@@ -92,7 +92,7 @@ function oauthTokenUrl(): string {
   return `${GHL_API_BASE}/oauth/token`;
 }
 
-interface GHLTokenResponse {
+export interface GHLTokenResponse {
   access_token: string;
   token_type: string;
   expires_in: number;
@@ -111,13 +111,18 @@ export interface RefreshResult {
   refreshed: number;
   failed: number;
   failures: Array<{ companyId: string; error: string }>;
+  /** Todas as agências, renovadas ou não: é por elas que a reserva de contas passa (H144). */
+  empresas: string[];
 }
+
+/** Chave da agência, ou a de uma conta só (H144). */
+type TipoDeChave = "Company" | "Location";
 
 /**
  * Refresh de 1 token usando o refresh_token salvo.
  * Lança erro em falha (caller agrega).
  */
-async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> {
+async function refreshOneToken(refreshToken: string, tipo: TipoDeChave): Promise<GHLTokenResponse> {
   const clientId = process.env.GHL_CLIENT_ID;
   const clientSecret = process.env.GHL_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
@@ -129,7 +134,7 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
     client_secret: clientSecret,
     grant_type: "refresh_token",
     refresh_token: refreshToken,
-    user_type: "Company",
+    user_type: tipo,
   });
 
   const r = await fetch(oauthTokenUrl(), {
@@ -159,10 +164,11 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
  * gravado ele só existe aqui. Se a espera acaba antes, o par que chegar tarde vai para `seChegarTarde`.
  * `atendendo` = tem cliente esperando a resposta.
  */
-async function trocar(
+export async function trocar(
   refreshToken: string,
   atendendo: boolean,
   seChegarTarde: (par: GHLTokenResponse) => Promise<unknown>,
+  tipo: TipoDeChave = "Company",
 ): Promise<GHLTokenResponse> {
   const fim = Date.now() + (atendendo ? 0 : PRAZOS.quedaMs);
   const motivos = new Set<string>();
@@ -172,7 +178,7 @@ async function trocar(
   const chegou = new Promise<GHLTokenResponse>((r) => (entregar = r));
 
   for (;;) {
-    const falhou = refreshOneToken(refreshToken).then(
+    const falhou = refreshOneToken(refreshToken, tipo).then(
       (par) => (entregar(par), nunca()),
       (e) => {
         motivos.add(textoDoErro(e));
@@ -409,6 +415,7 @@ export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
     refreshed: 0,
     failed: 0,
     failures: [],
+    empresas: [],
   };
 
   // H93: espelho primeiro. O cron de 21/09 crashou em `Token Refresher read
@@ -427,6 +434,7 @@ export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
   }
 
   result.total = empresas.length;
+  result.empresas = empresas;
 
   for (const companyId of empresas) {
     try {

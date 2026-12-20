@@ -681,7 +681,7 @@ export async function POST(request: NextRequest) {
       slotsIso: shouldFetchSlots ? (offeredSlotsIsoTeste ?? []) : undefined,
       fusoLista: locationTz,
       fusoLead: fusoLeadTeste?.tz ?? null,
-      mensagemDoLead: message || "",
+      mensagemDoLead: separarTextoDoLead(message || "").proprio,
       // Paridade: em prod, conversa já agendada não confere oferta (citar a
       // reunião marcada é legítimo). O teste não grava agendamento, então confere sempre.
       pularOferta: false,
