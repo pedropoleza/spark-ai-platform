@@ -2002,3 +2002,20 @@ combinação, e aí ele pode ler uma oferta nova a mais.
 **Testes.** `scripts/test-h146-combinar-horario.ts` (163), os 34 de `test-followup-repeat-guard.ts` e 16 situações
 de turno inteiro em `test-h140-turno-completo.ts`, na produção e no laboratório. Tirar do código, um a um, 292
 pedaços da regra derruba algum teste em todos.
+
+## H147 (2026-12-20): a IA mandou para o lead o raciocínio dela no lugar da mensagem
+
+**O que aconteceu.** Em 03/12 um lead leu: "Mas o lead disse "sábado dia 12" sem especificar o horário. Vou
+perguntar qual horário prefere nesse dia antes de agendar." Em 28/07 outro leu: "O lead digitou "1" respondendo
+a pergunta do nome 😄 vou perguntar de novo de forma natural". São 2 em 19.316 mensagens de 5 meses. É raro, mas
+quem recebe entende que fala com um robô que comenta sobre ela.
+
+**Decisão.** Em `processWithAI` (vale para a fila, o follow-up e o laboratório): se a mensagem fala "o lead" ou
+"a lead", o pedido é refeito 1 vez com um recado. Se a segunda vier quebrada ou a IA cair, sai a primeira: turno
+mudo é pior.
+
+- **Pedido de silêncio não conta.** "[[NAO_ENVIAR]] O lead já disse que não quer" não vai para ninguém; refazer
+  poderia virar mensagem para quem recusou. O mesmo com `should_send_message: false`.
+- **O recado diz o que fazer na dúvida**, porque é na dúvida que ela pensa alto. Medido no laboratório, 3 minutos
+  por versão, nos dois agentes: sem essa frase, "Pode ser" (duas opções na mesa) marcava a primeira em 5 de 6; com
+  "Se ficou em dúvida, pergunte a ela", perguntou qual em 12 de 12 respostas ambíguas e marcou em 12 de 12 claras.

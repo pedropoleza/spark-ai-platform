@@ -412,7 +412,7 @@ async function main() {
     ["o horário citado na resposta é nosso, não dele", citou("tem algum custo?"), [CUSTO], 2, "Não tem custo nenhum."],
     ["recusou os dois e a IA ia oferecer os mesmos: refaz com outros", "nenhum dos dois", [["Entendi.", DE_NOVO], ["Entendi.", OUTRA]], 2, `Entendi.|${OUTRA}`],
     ["insistiu nos mesmos: sai inteira, porque \"Entendi.\" sozinho não leva a nada", "nenhum dos dois", [["Entendi.", DE_NOVO]], 2, `Entendi.|${DE_NOVO}`],
-    ["o turno refeito veio falando do lead: fica o rascunho", "nenhum dos dois", [["Entendi.", DE_NOVO], ["O lead disse \"nenhum dos dois\". Preciso perguntar qual horário prefere."]], 2, `Entendi.|${DE_NOVO}`],
+    ["o turno refeito veio falando do lead: fica o rascunho", "nenhum dos dois", [["Entendi.", DE_NOVO], ["O lead disse \"nenhum dos dois\". Preciso perguntar qual horário prefere."]], 3, `Entendi.|${DE_NOVO}`],
     ["o turno refeito só fez a pergunta de novo, sem a oferta: fica o rascunho", "nenhum dos dois", [["Entendi.", DE_NOVO], ["Entendi.", "Qual fica melhor pra você?"]], 2, `Entendi.|${DE_NOVO}`],
     ["a oferta saiu numa bolha e \"uns 30 minutos\" na outra: \"nenhum dos dois\" responde à oferta", "nenhum dos dois", [["Entendi.", OUTRA]], 1, `Entendi.|${OUTRA}`, () => saiu("2026-12-17T14:06:30-05:00", "É rapidinho, uns 30 minutos.")],
     ["adiou: não lê a oferta de novo", "vou pensar e te falo amanhã", [["Tranquilo!", DE_NOVO]], 2, "Tranquilo!"],
@@ -437,6 +437,17 @@ async function main() {
     refeito.push(aoModelo[1]);
     const mesmos = falas[0].includes(DE_NOVO) && texto === "nenhum dos dois";
     t(`  o recado é o ${mesmos ? "da mesma oferta" : "de sempre"}, nos dois`, refeito.every((p) => p.includes("repetia a oferta de horário") === mesmos && p.includes("PROIBIDO perguntar de novo") === !mesmos));
+  }
+
+  console.log("\n9) H147: a IA escreveu o raciocínio no lugar da mensagem");
+  const PENSOU = "O lead disse \"sábado\" sem especificar o horário. Vou perguntar qual prefere.", FALOU = "No sábado, qual horário fica melhor para você?";
+  for (const [nome, falas, saida] of [["refaz, e a pessoa lê só a pergunta", [PENSOU, FALOU], FALOU], ["insistiu: sai o primeiro, e o turno não fica mudo", [PENSOU], PENSOU]] as const) {
+    novo({ dito: { state: "Florida" } });
+    const r1 = await turno("2026-12-17T14:10:00-05:00", "sábado", falas.map((f) => ({ message: [f] })));
+    t(nome, r1.chamadas === 2 && r1.enviadas.join("|") === saida, { chamadas: r1.chamadas, enviadas: r1.enviadas, erros: r1.erros });
+    novo({ dito: { state: "Florida" } });
+    const r2 = (await noLab("sábado", undefined, falas.map((f) => ({ message: [f] })))).r;
+    t("  e no laboratório igual", aoModelo.length === 2 && r2.response?.message?.join("|") === saida, { chamadas: aoModelo.length, r: r2 });
   }
 
   console.log(`\n${ok} ok · ${fail} falhas`);
