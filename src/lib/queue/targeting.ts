@@ -23,14 +23,21 @@ import type {
   AttributionField,
   AttributionScope,
 } from "@/types/agent";
-import { GHLClient } from "@/lib/ghl/client";
+import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
+import { ehCrmForaDoAr, LIMITE_DA_LEITURA_MS, motivoDaQueda } from "@/lib/ghl/crm-fora";
 import { reportError } from "@/lib/admin-signals/report-error";
+import { withDeadline } from "@/lib/utils/deadline";
 import { matchTextOp, type TextOp } from "@/lib/account-assistant/filter-engine/text-ops";
 import { deburr } from "@/lib/account-assistant/contact-resolver/normalize";
 
 export interface TargetingMatch {
   ok: boolean;
   reason?: string;
+  /**
+   * H141: o "não" veio de uma queda do CRM, e não do contato. Quem decide o destino do lead
+   * (fila e webhook) espera o CRM voltar em vez de descartar.
+   */
+  indisponivel?: boolean;
 }
 
 export interface TargetingOpts {
@@ -462,14 +469,18 @@ export async function checkContactExclusion(
   try {
     let opps: GhlOpp[] = [];
     if (buscarContato || precisaOpps) {
-      const client = new GHLClient(companyId as string, locationId);
+      const client = new GHLClient(companyId as string, locationId, COM_O_LEAD_ESPERANDO);
       const [contatoRes, oppsRes] = await Promise.all([
-        buscarContato ? client.get<unknown>(`/contacts/${contactId}`) : Promise.resolve(null),
+        buscarContato ? withDeadline(client.get<unknown>(`/contacts/${contactId}`), LIMITE_DA_LEITURA_MS, "contato") : Promise.resolve(null),
         // H100: snake_case. Em camelCase a API devolve 422 e a exclusão por
         // funil caía no catch de fora ("não exclui") — nunca excluiu ninguém.
         precisaOpps
-          ? client.get<unknown>(
-              `/opportunities/search?location_id=${locationId}&contact_id=${contactId}&limit=100`,
+          ? withDeadline(
+              client.get<unknown>(
+                `/opportunities/search?location_id=${locationId}&contact_id=${contactId}&limit=100`,
+              ),
+              LIMITE_DA_LEITURA_MS,
+              "oportunidades",
             )
           : Promise.resolve(null),
       ]);
@@ -519,7 +530,7 @@ export async function checkContactMatchesTargeting(
   }
 
   try {
-    const client = new GHLClient(companyId, locationId);
+    const client = new GHLClient(companyId, locationId, COM_O_LEAD_ESPERANDO);
     const types = collectLeafTypes(set);
     // `attribution` lê do próprio contato (attributionSource) — sem ele aqui, o
     // GET nem aconteceria e a regra de origem nunca casaria em produção.
@@ -527,9 +538,19 @@ export async function checkContactMatchesTargeting(
       types.has("tag") || types.has("custom_field") || types.has("attribution");
     const needsOpps = types.has("pipeline_stage");
 
+    // H141 (fix bug observado em prod 2026-12-19): a falha da busca virava "contato sem etiqueta",
+    // e o lead saía da fila como se a regra dele tivesse sido avaliada. Guarda a queda para dizer
+    // a verdade no fim: não deu para avaliar.
+    let queda: string | null = null;
+    const anotaQueda = (err: unknown) => {
+      if (!queda && ehCrmForaDoAr(err)) queda = motivoDaQueda(err);
+    };
     const [contactRes, oppsRes] = await Promise.all([
       needsContact
-        ? client.get(`/contacts/${contactId}`).catch(() => null)
+        ? withDeadline(client.get(`/contacts/${contactId}`), LIMITE_DA_LEITURA_MS, "contato").catch((err) => {
+            anotaQueda(err);
+            return null;
+          })
         : Promise.resolve(null),
       // H100 (fix bug observado em prod 2026-10-07, caso Vergus/Cleybart): a regra
       // de FUNIL nunca casou pra ninguém. A busca ia em camelCase
@@ -543,11 +564,14 @@ export async function checkContactMatchesTargeting(
       // Segue devolvendo null (mesma semântica de antes), mas AVISA: busca que
       // engole erro mente com confiança (H93).
       needsOpps
-        ? client
-            .get(
+        ? withDeadline(
+            client.get(
               `/opportunities/search?location_id=${locationId}&contact_id=${contactId}&limit=100`,
-            )
-            .catch((err) => {
+            ),
+            LIMITE_DA_LEITURA_MS,
+            "oportunidades",
+          ).catch((err) => {
+              anotaQueda(err);
               reportError({
                 title: "Targeting: busca de oportunidades falhou (regra de funil não avaliada)",
                 feature: "targeting",
@@ -577,6 +601,7 @@ export async function checkContactMatchesTargeting(
           : [];
 
     const ok = evaluateTargetingSet(set, contact, opps, opts);
+    if (!ok && queda) return { ok: false, indisponivel: true, reason: `CRM fora do ar: ${queda}` };
     return ok ? { ok: true } : { ok: false, reason: "regras de ativação não casaram" };
   } catch (err) {
     // Fail conforme o modo. Gate de runtime = open (não silencia o agente);

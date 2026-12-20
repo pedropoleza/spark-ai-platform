@@ -1,5 +1,7 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { GHLClient } from "@/lib/ghl/client";
+import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
+import { ehCrmForaDoAr, LIMITE_DA_LEITURA_MS } from "@/lib/ghl/crm-fora";
+import { withDeadline } from "@/lib/utils/deadline";
 import { isChatMessageType } from "@/lib/ghl/message-sources";
 import { channelToMessageType } from "@/lib/ghl/channel";
 import { buildFollowUpPrompt } from "@/lib/ai/sales-prompt-builder";
@@ -533,7 +535,7 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
       // Verificar DND/opted-out no GHL antes de enviar
       const { data: locData } = await supabase
         .from("locations")
-        .select("company_id")
+        .select("company_id, timezone")
         .eq("location_id", followUp.location_id)
         .single();
 
@@ -542,10 +544,14 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
       let contatoDoTick: ContatoParaRegras | null = null;
       if (locData) {
         try {
-          const dndClient = new GHLClient(locData.company_id, followUp.location_id);
-          const contactCheck = await dndClient.get<{
-            contact: { dnd?: boolean; dndSettings?: { all?: { status?: string } } } & ContatoParaRegras;
-          }>(`/contacts/${followUp.contact_id}`);
+          const dndClient = new GHLClient(locData.company_id, followUp.location_id, COM_O_LEAD_ESPERANDO);
+          const contactCheck = await withDeadline(
+            dndClient.get<{
+              contact: { dnd?: boolean; dndSettings?: { all?: { status?: string } } } & ContatoParaRegras;
+            }>(`/contacts/${followUp.contact_id}`),
+            LIMITE_DA_LEITURA_MS,
+            "contato",
+          );
           contatoDoTick = contactCheck.contact ?? null;
 
           const isDND = contactCheck.contact?.dnd ||
@@ -632,6 +638,43 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
               .eq("contact_id", followUp.contact_id)
               .in("status", ["pending", "processing"]);
             continue;
+          }
+          // H141 (fix bug observado em prod 2026-12-19): com o CRM fora do ar o toque virava
+          // 'failed' e o último da sequência nunca saía. Volta para a fila e tenta de novo em 15
+          // min, na janela de envio do relógio do lead. Os testes de sempre (lead respondeu, IA
+          // pausada, janela de 24 h do canal) rodam de novo na volta. Teto de 30 dias, igual ao da
+          // carteira sem saldo.
+          const idadeMs = followUp.created_at ? Date.now() - Date.parse(followUp.created_at as string) : 0;
+          if (ehCrmForaDoAr(err) && idadeMs < 30 * 24 * 60 * 60 * 1000) {
+            const dados = (convState?.collected_data || {}) as Record<string, string>;
+            const doLead = fusoDoEstado(dados["state"] || dados["contact.state"] || dados["estado"] || dados["estado_onde_mora"] || "");
+            const novaHora = ajustarParaJanela(
+              new Date(Date.now() + 15 * 60 * 1000),
+              doLead?.tz || (locData.timezone as string | null) || "America/New_York",
+            );
+            // O próximo toque já está chegando? Este dá lugar a ele, como sempre foi. Sem isto, numa
+            // queda longa todos os toques vencidos sairiam juntos na volta.
+            const { data: proximos } = await supabase
+              .from("scheduled_followups")
+              .select("scheduled_at")
+              .eq("agent_id", followUp.agent_id)
+              .eq("contact_id", followUp.contact_id)
+              .in("status", ["pending", "processing"])
+              .gt("attempt_number", followUp.attempt_number)
+              .order("scheduled_at", { ascending: true })
+              .limit(1);
+            const proximo = Date.parse(String((proximos as Array<{ scheduled_at: string }> | null)?.[0]?.scheduled_at));
+            if (!(proximo - novaHora.getTime() < 60 * 60 * 1000)) {
+              console.warn(`[FollowUp] H141: CRM fora do ar, toque de ${followUp.contact_id} adiado para ${novaHora.toISOString()}`);
+              const { error: adiaErr } = await supabase
+                .from("scheduled_followups")
+                .update({ status: "pending", scheduled_at: novaHora.toISOString() })
+                .eq("id", followUp.id)
+                // Se o lead respondeu nesse meio tempo, o toque já foi cancelado e não volta.
+                .eq("status", "processing");
+              if (!adiaErr) continue;
+              console.warn("[FollowUp] H141: falha ao adiar o toque:", adiaErr.message);
+            }
           }
           // Se não conseguiu verificar DND, não enviar por segurança
           console.warn("[FollowUp] Could not verify DND, skipping");

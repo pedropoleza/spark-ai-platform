@@ -362,6 +362,8 @@ async function main() {
   let leituraFalha: string | null = null;
   (globalThis as { fetch: typeof fetch }).fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+    // H141: a fila confere a chave da conta antes do turno. Aqui o CRM está no ar.
+    if (url.pathname === "/oauth/locationToken") return new Response(JSON.stringify({ access_token: "conta", expires_in: 86399 }), { status: 201, headers: { "content-type": "application/json" } });
     if (url.host !== "sb.fake") throw new Error(`rede real bloqueada no teste: ${url.href}`);
     const headers = new Headers(init?.headers);
     const method = (init?.method || "GET").toUpperCase();
@@ -378,7 +380,9 @@ async function main() {
       prefer: headers.get("prefer") || "",
     };
     reqs.push(req);
-    const rows = rota(req) ?? [];
+    const rows = req.table === "ghl_company_tokens"
+      ? [{ access_token: "agencia", refresh_token: "r", expires_in: 86399, updated_at: new Date().toISOString() }]
+      : rota(req) ?? [];
     const json = { "content-type": "application/json" };
     if (method === "GET" && req.table === leituraFalha) {
       return new Response(JSON.stringify({ message: "upstream connect error or disconnect/reset before headers. reset reason: connection timeout" }), { status: 503, headers: json });

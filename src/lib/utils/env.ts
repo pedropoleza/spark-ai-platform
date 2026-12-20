@@ -96,15 +96,24 @@ export function validateEnv(): void {
 }
 
 /**
- * Credenciais que viram header HTTP. Espaço ou quebra de linha invisível no
- * valor vira 401 no provedor, não erro de configuração.
+ * Credenciais e identificadores que vão para provedor externo. Espaço ou quebra
+ * de linha invisível no valor vira recusa do provedor, não erro de configuração.
+ *
+ * Os três da GHL entraram no H141 (19/12/2026): o id do app salvo com uma quebra
+ * de linha parou a cobrança do uso da IA por 4 dias ("The token does not belong
+ * to this app"), e o mesmo no client_id dá "Invalid parameter" na renovação da
+ * chave. Só entra aqui o que é identificador: limpar uma variável liga/desliga
+ * salva como "1\n" mudaria o comportamento dela.
  */
 const CHAVES_DE_API = [
   "OPENAI_API_KEY",
   "ANTHROPIC_API_KEY",
   "VOYAGE_API_KEY",
   "GROQ_API_KEY",
+  "GHL_CLIENT_ID",
   "GHL_CLIENT_SECRET",
+  "GHL_MARKETPLACE_APP_ID",
+  "GHL_BILLING_METER_ID",
   "SUPABASE_SERVICE_ROLE_KEY",
 ] as const;
 
