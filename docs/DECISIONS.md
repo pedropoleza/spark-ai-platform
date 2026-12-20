@@ -1586,37 +1586,71 @@ ficaria preso à toa.
 **Durante a queda**
 1. A fila confere a chave da conta **uma vez por conta e por lote**, antes de gastar qualquer coisa.
    É a chave que o turno usaria de todo jeito e fica em memória: no dia a dia não há chamada nova.
-   Recusa em duas contas diferentes é a chave da agência, e aí vale para todas.
+   Cada conta responde por si. Chegou a existir um atalho ("recusa em duas contas vale para todas") e
+   ele saiu: duas contas com problema próprio paravam a frota inteira.
 2. O lead volta para `pending`: a cada 60 s nos primeiros 10 minutos, depois a cada 5. Não gasta as
    3 repetições. Um registro por lead e por queda (`crm_fora_adiado`).
 3. Teto de 48 h contadas **do primeiro adiamento** (quem esperava o expediente de segunda já chega
-   "velho"). Depois disso sai com `crm_fora_desistiu` e sinal alto, nunca em silêncio.
+   "velho"), e a conta recomeça se o CRM respondeu no meio. Depois disso sai com `crm_fora_desistiu`
+   e sinal alto, nunca em silêncio.
 4. No webhook, entra na fila pelo primeiro agente do canal cuja regra não deu para avaliar; a fila
    reavalia e passa para o agente certo (`tentarReRotearTargeting`).
-5. O follow-up volta em 15 minutos, dentro da janela de envio, por até 30 dias.
+5. O follow-up volta em 15 minutos, dentro da janela de envio no relógio do lead, por até 30 dias. Se
+   o próximo toque da sequência já está chegando (menos de 1 h), este dá lugar a ele: sem isso, três
+   toques vencidos numa queda de 9 horas sairiam juntos na volta.
+6. **CRM travado também é CRM fora.** Um pedido sem resposta tentava 3 vezes de 20 s, a função morria
+   aos 60 s e, no webhook, a mensagem do lead morria junto. Toda leitura que vem antes da IA espera no
+   máximo 10 s (`LIMITE_DA_LEITURA_MS`; em 114 turnos reais a pior levou 4 s). Histórico ou contato
+   travado devolve o lead para a fila; agenda e oportunidades seguem como quando falhavam. A renovação
+   da chave da agência fica **sem** limite de propósito: ela troca a chave de renovação, e abandonar o
+   pedido no meio pode perder a nova.
 
-**Quando o CRM volta.** Responder atrasado tem dois riscos próprios:
-1. **Hora.** Atraso menor que 30 minutos sai na hora. Maior, espera o expediente do agente ou, sem
-   expediente, a janela de 8h às 21h no fuso da conta. Ninguém recebe resposta às 3 da manhã.
-2. **Equipe.** Nessas horas a equipe atende na mão. Se alguém da conta respondeu depois da última
-   mensagem do lead, a IA fica quieta (`ai_paused_skip`, motivo `crm_fora_equipe_respondeu`). Só
-   pausa a conversa quando foi gente com certeza (ligação ou mensagem digitada num aplicativo) e o
-   agente já pausa com humano: saída por integração pode ser a equipe ou um robô de terceiro.
+**Quando o CRM volta.** Responder atrasado tem riscos próprios:
+1. **Hora.** Atraso menor que 30 minutos sai na hora. Maior, só entre 8h e 21h **no relógio do lead**
+   (estado que ele disse, estado do cadastro, fuso do contato, e só então o da conta) **e** dentro do
+   expediente do agente, quando ele tem um. Três agentes têm expediente de 24 horas (Raíssa, Nayane e
+   Bruno): sem a janela, mandariam resposta atrasada às 3 da manhã. Cada contato sai num minuto
+   próprio dos 15 primeiros, para a fila não receber todo mundo às 8h em ponto.
+2. **Equipe.** Nessas horas a equipe atende na mão. Se alguém da conta respondeu depois da **primeira**
+   mensagem que ficou esperando, a IA cala **este turno** (`ai_paused_skip`, motivo
+   `crm_fora_equipe_respondeu`). Nunca pausa a conversa: isso continua sendo a regra de todo dia. Só
+   vale depois de 10 minutos de espera, a auto-resposta do WhatsApp (segundos depois do lead) não conta
+   como equipe, e quem religou a IA na mão depois disso tem a última palavra.
+3. **Resposta em dobro.** (a) Conta com mais de uma IA: a mensagem da queda fica guardada para as 8h na
+   fila de uma, às 23h o lead escreve de novo e a outra responde. Se uma mensagem **mais nova** dele já
+   foi respondida, o turno atrasado sai sem falar (motivo `crm_fora_ja_respondido`). Comparar só a hora
+   do envio erraria: o turno anterior pode terminar de falar depois que a pergunta nova chegou.
+   (b) O lead escreve enquanto o turno dele está sendo devolvido: as duas mensagens ficam com a mesma
+   hora e viram um turno só.
+4. **Entrada pela automação** (Jussara, Bruno). A 1ª mensagem é calada porque o workflow saúda. Com o
+   CRM fora ela espera na fila enquanto o lead já responde ao workflow, e o lote traz as duas coisas:
+   a entrada é registrada e a IA responde o que ele mandou.
+5. **Uma chance só.** A repetição dos turnos que falham olhava as últimas 2 h **desde que a mensagem
+   chegou**. Quem esperou mais que isso (CRM fora, ou o expediente) tinha uma tentativa e acabava ali.
+   Agora conta **da falha**, com teto de 7 dias para não acordar mensagem antiga.
 
 **Junto: a cobrança do uso parou por 4 dias** (15 a 19/12) porque `GHL_MARKETPLACE_APP_ID` e
 `GHL_BILLING_METER_ID` foram salvos com uma quebra de linha no fim ("The token does not belong to
 this app"). `lib/utils/env.ts` passa a limpar os três identificadores da GHL no boot. As variáveis
 de liga e desliga ficam de fora de propósito: limpar uma salva como `"1\n"` mudaria o comportamento.
 
-**Limite conhecido.** Numa conta que misture agente **com** regra e agente **sem** regra, o lead
-novo que chega durante a queda continua indo para o agente sem regra, como em qualquer falha de
-leitura. Em 19/12 nenhuma das 9 contas com IA de lead ativa está nessa situação.
+**Limites conhecidos**
+- Numa conta que misture agente **com** regra e agente **sem** regra, o lead novo que chega durante a
+  queda continua indo para o agente sem regra, como em qualquer falha de leitura. Em 19/12 nenhuma
+  das 9 contas com IA de lead ativa está nessa situação.
+- Se o CRM cair **só na hora do envio**, depois de a IA já ter escrito, o turno termina como antes do
+  H141. Refazer dali poderia mandar a mesma mensagem duas vezes.
+- Áudio mandado pela equipe através de um workflow aparece sem texto e sem autor, e pode calar um turno
+  atrasado.
 
-**Como acompanhar:** `execution_log.action_type in ('crm_fora_adiado', 'crm_fora_desistiu')` e
-`action_payload->>'reason' = 'crm_fora_equipe_respondeu'`. Quem avisa que a chave parou de renovar é
-o OS (`/api/cron/vigia-chave-crm`), cerca de 17 horas antes de ela vencer num caso como este.
+**Como acompanhar:** `execution_log.action_type in ('crm_fora_adiado', 'crm_fora_guardado',
+'crm_fora_desistiu')` e `action_payload->>'reason' in ('crm_fora_equipe_respondeu',
+'crm_fora_ja_respondido')`. Quem avisa que a chave parou de renovar é o OS
+(`/api/cron/vigia-chave-crm`), cerca de 17 horas antes de ela vencer num caso como este.
 
-**Testes:** `scripts/test-h141-crm-fora.ts` (81, com banco e CRM simulados e relógio parado; 31
-falham no código de antes). O banco simulado de `test-h140-turno-completo` e de
-`test-targeting-exclusao-ativa` ganhou a chave de agência, porque a fila agora confere a chave antes
-do turno. Suíte inteira nos dois códigos: nenhuma diferença.
+**Testes:** `scripts/test-h141-crm-fora.ts` (133 cenas, com banco e CRM simulados e relógio parado).
+Desligando cada conserto, um por vez, o teste reclama nos 23. Os riscos da volta vieram de uma revisão
+independente antes de publicar: 8 defeitos reais na primeira versão, todos com cena própria hoje. O
+banco simulado de `test-h140-turno-completo` e de `test-targeting-exclusao-ativa` ganhou a chave de
+agência, porque a fila agora confere a chave antes do turno. Suíte inteira nos dois códigos: nenhuma
+diferença.

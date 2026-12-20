@@ -12,6 +12,13 @@
  * daria o mesmo erro, e o lead ficaria preso na fila à toa.
  */
 
+/**
+ * Quanto uma leitura espera antes de o CRM ser dado como travado. Sem isto, uma leitura que não volta
+ * tenta 3 vezes de 20 s, a função morre aos 60 s e leva junto a mensagem do lead que ainda não estava
+ * na fila. Medido em produção (114 turnos, 12 a 19/12): mediana de 0,5 s e 4 s na pior.
+ */
+export const LIMITE_DA_LEITURA_MS = 10_000;
+
 /** Lançado quando o turno não tem como seguir sem o CRM. Quem roda a fila devolve o lead para ela. */
 export class CrmForaDoArError extends Error {
   constructor(motivo: string) {
@@ -46,7 +53,7 @@ export function ehCrmForaDoAr(err: unknown): boolean {
   }
 
   const nome = err instanceof Error ? err.name : "";
-  return nome === "AbortError" || nome === "TimeoutError" || SEM_RESPOSTA.test(msg);
+  return ["AbortError", "TimeoutError", "DeadlineExceededError"].includes(nome) || SEM_RESPOSTA.test(msg);
 }
 
 /** Motivo curto para o registro, sem despejar o corpo inteiro da resposta. */

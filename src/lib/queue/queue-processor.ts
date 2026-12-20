@@ -211,8 +211,8 @@ import { tirarMetaLinguagem } from "@/lib/queue/meta-guard";
 import { fusoDoEstado, fusoNaFalaDoLead } from "@/lib/queue/lead-timezone";
 import { evaluateShouldRespond } from "@/lib/queue/should-respond";
 import { getLocationToken } from "@/lib/ghl/auth";
-import { CrmForaDoArError, ehCrmForaDoAr, motivoDaQueda } from "@/lib/ghl/crm-fora";
-import { criarConferenciaDoCrm, equipeRespondeuNaEspera, horaDoTurnoAtrasado, proximaTentativa } from "@/lib/queue/espera-crm";
+import { CrmForaDoArError, ehCrmForaDoAr, LIMITE_DA_LEITURA_MS, motivoDaQueda } from "@/lib/ghl/crm-fora";
+import { criarConferenciaDoCrm, equipeRespondeuNaEspera, espalhar, horaDoTurnoAtrasado, proximaTentativa } from "@/lib/queue/espera-crm";
 import { notifyRepViaSparkbot, notifyAutoPauseToRep } from "@/lib/queue/handoff-notify";
 import { getLeadHistoryConfig, getHandoffPolicy } from "@/types/agent";
 import { regraQueDesliga, descreveRegra } from "@/lib/queue/deactivation";
@@ -236,6 +236,7 @@ import { agendaLiberadaPorEtiqueta, etiquetasDoContato } from "@/lib/queue/booki
 import type { FollowUpConfig } from "@/types/agent";
 import type { DeactivationRule } from "@/types/agent";
 import { notifyCriticalError } from "@/lib/utils/notify";
+import { DeadlineExceededError, withDeadline } from "@/lib/utils/deadline";
 import { withRetry } from "@/lib/utils/retry";
 import type { GHLMessage } from "@/types/ghl";
 import type { AutomationRule, TargetingRule, WorkingHoursConfig } from "@/types/agent";
@@ -287,6 +288,8 @@ export interface MessageGroup {
   leadSoAnuncio?: boolean;
   /** H141: este lead esperou o CRM voltar. Instante do primeiro adiamento. */
   esperandoCrmDesde?: Date;
+  /** H141: começo da queda atual. Vazio quando o CRM já respondeu depois do último adiamento. */
+  quedaDesde?: Date;
 }
 
 /**
@@ -330,27 +333,67 @@ function limitesDoLote(group: MessageGroup): { primeira: Date; ultima: Date } {
 }
 
 /**
- * H141: este lead já esperou o CRM voltar? Devolve o instante do primeiro adiamento. O turno
- * normal roda em menos de um minuto e nem consulta (o adiamento mais curto é de 60 s).
+ * H141: este lead já esperou o CRM voltar? Anota no lote o primeiro adiamento e o começo da queda
+ * atual. A queda recomeça do zero quando o CRM respondeu no meio (`crm_fora_guardado`): sem isso,
+ * quem ficou guardado na sexta para a segunda era dispensado no primeiro tropeço da segunda.
  */
-async function esperandoCrmDesde(
+async function anotarEspera(
   supabase: ReturnType<typeof createAdminClient>,
   group: MessageGroup,
-): Promise<Date | undefined> {
-  const { primeira } = limitesDoLote(group);
-  if (Date.now() - primeira.getTime() < 55_000) return undefined;
+): Promise<void> {
   const { data } = await supabase
+    .from("execution_log")
+    .select("action_type, created_at")
+    .eq("location_id", group.locationId)
+    .eq("contact_id", group.contactId)
+    .in("action_type", ["crm_fora_adiado", "crm_fora_guardado"])
+    .eq("success", true) // é o que faz a consulta usar o índice idx_exec_log_contact_action
+    .gte("created_at", limitesDoLote(group).primeira.toISOString())
+    .order("created_at", { ascending: true })
+    .limit(50);
+  const linhas = (data as Array<{ action_type: string; created_at: string }> | null) ?? [];
+  if (linhas.length === 0) return;
+  group.esperandoCrmDesde = new Date(linhas[0].created_at);
+  const guardado = linhas.map((l) => l.action_type).lastIndexOf("crm_fora_guardado");
+  const recomeco = linhas[guardado + 1]?.created_at;
+  group.quedaDesde = recomeco ? new Date(recomeco) : undefined;
+}
+
+/**
+ * H141: o lead voltou a escrever enquanto esta mensagem esperava o CRM, e a IA já respondeu a
+ * mensagem mais nova. Acontece na conta com mais de uma IA: a mensagem da queda ficou guardada na
+ * fila de uma, e a nova entrou pela outra. Devolve a hora da resposta.
+ *
+ * Só conta resposta a uma mensagem MAIS NOVA que as deste lote. Comparar com a hora do envio e nada
+ * mais erraria: o turno anterior pode terminar de falar depois que a pergunta nova chegou, e aquela
+ * resposta não é para ela.
+ */
+async function respondidoNaEspera(
+  supabase: ReturnType<typeof createAdminClient>,
+  group: MessageGroup,
+): Promise<string | undefined> {
+  const { data: novas } = await supabase
+    .from("message_queue")
+    .select("received_at")
+    .eq("location_id", group.locationId)
+    .eq("contact_id", group.contactId)
+    .eq("status", "completed")
+    .gt("received_at", limitesDoLote(group).ultima.toISOString())
+    .order("received_at", { ascending: true })
+    .limit(1);
+  const maisNova = (novas as Array<{ received_at: string }> | null)?.[0]?.received_at;
+  if (!maisNova) return undefined;
+  const { data: envios } = await supabase
     .from("execution_log")
     .select("created_at")
     .eq("location_id", group.locationId)
     .eq("contact_id", group.contactId)
-    .eq("action_type", "crm_fora_adiado")
-    .eq("success", true) // é o que faz a consulta usar o índice idx_exec_log_contact_action
-    .gte("created_at", primeira.toISOString())
+    .eq("action_type", "send_message")
+    .eq("success", true)
+    .gt("created_at", maisNova)
     .order("created_at", { ascending: true })
     .limit(1);
-  const em = (data as Array<{ created_at: string }> | null)?.[0]?.created_at;
-  return em ? new Date(em) : undefined;
+  return (envios as Array<{ created_at: string }> | null)?.[0]?.created_at;
 }
 
 /**
@@ -364,8 +407,7 @@ async function adiarPorCrmFora(
   motivo: string,
 ): Promise<void> {
   const ids = group.messages.map((m) => m.id);
-  const desde = group.esperandoCrmDesde ?? (await esperandoCrmDesde(supabase, group));
-  const quando = proximaTentativa(desde ?? null);
+  if (!group.esperandoCrmDesde) await anotarEspera(supabase, group);
   const linha = {
     agent_id: group.agentId,
     location_id: group.locationId,
@@ -373,11 +415,13 @@ async function adiarPorCrmFora(
     conversation_id: group.conversationId,
   };
 
+  let quando = proximaTentativa(group.quedaDesde ?? null);
   if (!quando) {
-    await supabase.from("message_queue").update({ status: "failed" }).in("id", ids).eq("status", "processing");
+    // retry_count no teto: a repetição de sempre não traz de volta quem já saiu por aqui.
+    await supabase.from("message_queue").update({ status: "failed", retry_count: 3 }).in("id", ids).eq("status", "processing");
     await supabase.from("execution_log").insert({
       ...linha, action_type: "crm_fora_desistiu", success: false, error_message: motivo,
-      action_payload: { mensagens: ids.length, esperando_desde: desde?.toISOString() ?? null },
+      action_payload: { mensagens: ids.length, esperando_desde: group.esperandoCrmDesde?.toISOString() ?? null },
     });
     reportError({
       title: "Fila: lead saiu sem resposta depois de 48 h com o CRM fora do ar",
@@ -387,6 +431,23 @@ async function adiarPorCrmFora(
       metadata: { locationId: group.locationId, contactId: group.contactId, agentId: group.agentId },
     });
     return;
+  }
+
+  // O lead escreveu enquanto este turno rodava? O webhook junta as mensagens pendentes, mas não
+  // enxerga a que está em processamento: a nova seria respondida sozinha e esta sairia depois, em
+  // dobro. Vai na mesma hora da nova, e as duas viram um turno só.
+  if (group.agentId) {
+    const { data: novas } = await supabase
+      .from("message_queue")
+      .select("process_after")
+      .eq("location_id", group.locationId)
+      .eq("contact_id", group.contactId)
+      .eq("agent_id", group.agentId)
+      .eq("status", "pending")
+      .order("process_after", { ascending: false })
+      .limit(1);
+    const daNova = Date.parse(String((novas as Array<{ process_after: string }> | null)?.[0]?.process_after));
+    if (daNova < quando.getTime()) quando = new Date(daNova);
   }
 
   const { error } = await supabase
@@ -401,7 +462,7 @@ async function adiarPorCrmFora(
     return;
   }
   console.warn(`[Processor] H141: CRM fora do ar, contact=${group.contactId} volta para a fila até ${quando.toISOString()} (${motivo.slice(0, 120)})`);
-  if (desde) return;
+  if (group.quedaDesde) return;
   const { error: logErr } = await supabase.from("execution_log").insert({
     ...linha, action_type: "crm_fora_adiado", success: true,
     action_payload: { motivo, mensagens: ids.length, proxima_tentativa: quando.toISOString() },
@@ -718,7 +779,8 @@ export async function processMessageQueue(opts?: {
     }
 
     const ids = group.messages.map((m) => m.id);
-    group.esperandoCrmDesde = await esperandoCrmDesde(supabase, group);
+    // O turno normal roda em menos de um minuto e nem consulta (o adiamento mais curto é de 60 s).
+    if (Date.now() - limitesDoLote(group).primeira.getTime() >= 55_000) await anotarEspera(supabase, group);
     const queda = await crmFora(group.locationId);
     if (queda) {
       await adiarPorCrmFora(supabase, group, queda);
@@ -764,13 +826,17 @@ export async function processMessageQueue(opts?: {
   }
 
   // Retry: re-enqueue failed messages from last 2 hours (max 10 per cycle)
+  // H141: as 2 h contam da falha (`updated_at`). Contando de quando a mensagem chegou, quem esperou
+  // o expediente ou a volta do CRM tinha uma chance só: o modelo falhava uma vez às 9h e o lead das
+  // 22h ficava sem resposta para sempre. Os 7 dias são para nunca acordar mensagem antiga.
   try {
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString();
     const { data: failedMessages } = await supabase
       .from("message_queue")
       .select("id, retry_count, created_at")
       .eq("status", "failed")
-      .gte("created_at", twoHoursAgo)
+      .gte("updated_at", twoHoursAgo)
+      .gte("created_at", new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString())
       .lt("retry_count", 3)
       .order("created_at", { ascending: true })
       .limit(10);
@@ -937,18 +1003,50 @@ async function processGroup(
   }
 
   // H141: o CRM voltou e este lead ficou esperando na fila. Antes de gastar áudio, imagem e IA:
-  // respeita o horário da conta (ninguém recebe resposta atrasada às 3 da manhã) e confirma que o
-  // CRM responde de verdade (a chave pode valer e o resto continuar fora).
+  // confere se ele já não foi respondido, confirma que o CRM responde de verdade (a chave pode valer
+  // e o resto continuar fora) e respeita o horário (ninguém recebe resposta atrasada às 3 da manhã).
   if (group.esperandoCrmDesde) {
-    const { data: conta } = await supabase
-      .from("locations")
-      .select("company_id, timezone")
-      .eq("location_id", group.locationId)
-      .maybeSingle();
+    const linha = { agent_id: agent.id, conversation_id: group.conversationId || "", contact_id: group.contactId, location_id: group.locationId, success: true };
+    const respondidoEm = await respondidoNaEspera(supabase, group);
+    if (respondidoEm) {
+      log("log", `H141: o lead escreveu de novo e já foi respondido (${respondidoEm}), a mensagem da queda sai sem repetir`);
+      // `ai_paused_skip` de propósito (e não um tipo novo): a medição de latência já conta esse tipo
+      // como silêncio COM motivo.
+      await supabase.from("execution_log").insert({
+        ...linha,
+        action_type: "ai_paused_skip",
+        action_payload: { reason: "crm_fora_ja_respondido", respondido_em: respondidoEm, messages_swallowed: group.messages.length },
+      });
+      return;
+    }
+
+    const [{ data: conta }, { data: conversa }] = await Promise.all([
+      supabase.from("locations").select("company_id, timezone").eq("location_id", group.locationId).maybeSingle(),
+      supabase.from("conversation_state").select("collected_data").eq("agent_id", agent.id).eq("contact_id", group.contactId).maybeSingle(),
+    ]);
+    let cadastro: { state?: string | null; timezone?: string | null } = {};
+    if (conta?.company_id) {
+      try {
+        const r = await withDeadline(
+          new GHLClient(conta.company_id, group.locationId).get<{ contact?: typeof cadastro }>(`/contacts/${group.contactId}`),
+          LIMITE_DA_LEITURA_MS,
+          "contato",
+        );
+        cadastro = r?.contact ?? {};
+      } catch (err) {
+        if (ehCrmForaDoAr(err)) throw new CrmForaDoArError(motivoDaQueda(err));
+      }
+    }
+
+    const { fuso } = fusoDaConversa(
+      { dito: estadoColetado(conversa?.collected_data as Record<string, string> | null), doCadastro: cadastro.state ?? "", fusoDoContato: cadastro.timezone },
+      "",
+    );
     const volta = horaDoTurnoAtrasado({
       ultimaDoLead: limitesDoLote(group).ultima,
       expediente: (config as { working_hours?: WorkingHoursConfig | null }).working_hours,
-      fuso: conta?.timezone,
+      fuso: fuso?.tz ?? conta?.timezone,
+      folgaMs: espalhar(group.contactId),
     });
     if (volta) {
       const { error: esperaErr } = await supabase
@@ -957,15 +1055,15 @@ async function processGroup(
         .in("id", group.messages.map((m) => m.id))
         .eq("status", "processing");
       if (!esperaErr) {
-        log("log", `H141: o CRM voltou fora do horário da conta, o turno sai em ${volta.toISOString()}`);
+        log("log", `H141: o CRM voltou fora de hora, o turno sai em ${volta.toISOString()}`);
+        await supabase.from("execution_log").insert({
+          ...linha,
+          action_type: "crm_fora_guardado",
+          action_payload: { sai_em: volta.toISOString(), mensagens: group.messages.length },
+        });
         return;
       }
-      log("warn", `H141: não consegui guardar o turno para o horário da conta, segue agora: ${esperaErr.message}`);
-    }
-    if (conta?.company_id) {
-      await new GHLClient(conta.company_id, group.locationId).get(`/contacts/${group.contactId}`).catch((err) => {
-        if (ehCrmForaDoAr(err)) throw new CrmForaDoArError(motivoDaQueda(err));
-      });
+      log("warn", `H141: não consegui guardar o turno para a hora certa, segue agora: ${esperaErr.message}`);
     }
   }
 
@@ -1430,9 +1528,13 @@ async function processGroup(
       etiquetasLidas = null;
       if (locationForBilling?.company_id) {
         try {
-          const r = await new GHLClient(locationForBilling.company_id, group.locationId).get<{
-            contact?: { tags?: string[] };
-          }>(`/contacts/${group.contactId}`);
+          const r = await withDeadline(
+            new GHLClient(locationForBilling.company_id, group.locationId).get<{
+              contact?: { tags?: string[] };
+            }>(`/contacts/${group.contactId}`),
+            LIMITE_DA_LEITURA_MS,
+            "etiquetas",
+          );
           etiquetasLidas = Array.isArray(r?.contact?.tags) ? r.contact!.tags! : [];
         } catch (err) {
           log("warn", `não li as etiquetas de ${group.contactId} (a IA atende): ${err instanceof Error ? err.message : String(err)}`);
@@ -1619,7 +1721,14 @@ async function processGroup(
       log("log", `entrada pela automação: ${group.contactId} sem a etiqueta "${etiquetaEntrada}", a IA atende a 1ª mensagem`);
       silenciar = false;
     }
-    if (silenciar && welcomeFlow.silenceAck && entradaTemRespostaDoLead(group.messages, isReactiveTriggerBody)) {
+    // H141: com o CRM fora, a 1ª mensagem espera na fila enquanto o workflow saúda e o lead já
+    // responde. O mesmo lote traz a entrada e os dados que ele mandou: calar os dois deixaria o lead
+    // sem resposta até escrever de novo.
+    if (
+      silenciar &&
+      (welcomeFlow.silenceAck || group.esperandoCrmDesde) &&
+      entradaTemRespostaDoLead(group.messages, isReactiveTriggerBody)
+    ) {
       // H135: o lote da entrada também traz resposta do lead ao roteiro (dado,
       // pergunta, áudio). A entrada é registrada (follow-ups do H110 incluídos), mas
       // o turno segue: a espera abaixo segura até o roteiro acabar e a IA responde.
@@ -1948,9 +2057,13 @@ async function processGroup(
   let convId = convState?.conversation_id || group.conversationId || "";
   if (!convId) {
     try {
-      const searchResult = await ghlClient.get<{ conversations: { id: string }[] }>(
-        "/conversations/search",
-        { locationId: group.locationId, contactId: group.contactId }
+      const searchResult = await withDeadline(
+        ghlClient.get<{ conversations: { id: string }[] }>(
+          "/conversations/search",
+          { locationId: group.locationId, contactId: group.contactId }
+        ),
+        LIMITE_DA_LEITURA_MS,
+        "conversa",
       );
       convId = searchResult.conversations?.[0]?.id || "";
     } catch (error) {
@@ -1983,30 +2096,32 @@ async function processGroup(
 
   const ghlStart = Date.now();
   type OppsResp = { opportunities?: Array<{ id?: string; status?: string; pipelineId?: string; pipelineStageId?: string }> } | null;
+  // H141: cada leitura com limite. O settle espera a mais lenta, então uma só travada segurava o lote.
+  const ate = <T>(p: Promise<T>, oQue: string) => withDeadline(p, LIMITE_DA_LEITURA_MS, oQue);
   const [messagesSettled, contactSettled, slotsSettled, oppsSettled] = await Promise.allSettled([
     // F59: retry no fetch de histórico (igual aos slots). Antes era single-shot —
     // uma falha transitória do Spark Leads zerava o contexto e a IA cold-startava.
     convId
-      ? withRetry(
+      ? ate(withRetry(
           () => ghlClient.get<MessagesResp>(`/conversations/${convId}/messages`, { locationId: group.locationId }),
           { maxRetries: 2, baseDelayMs: 200, label: "conv-messages" },
-        )
+        ), "histórico")
       : Promise.resolve<MessagesResp | null>(null),
-    ghlClient.get<ContactResp>(`/contacts/${group.contactId}`),
+    ate(ghlClient.get<ContactResp>(`/contacts/${group.contactId}`), "contato"),
     shouldFetchSlots
-      ? withRetry(
+      ? ate(withRetry(
           () => ghlClient.get<SlotsResp>(
             `/calendars/${config.calendar_id}/free-slots`,
             { startDate: slotsStartDate, endDate: slotsEndDate },
           ),
           { maxRetries: 2, baseDelayMs: 200, label: "free-slots" },
-        )
+        ), "agenda")
       : Promise.resolve<SlotsResp | null>(null),
     // MC-8: opps do contato pro closed-opp gate — 4ª promise no MESMO settle
     // (zero latência extra; o fetch mais lento domina). Fail-open via settled.
-    ghlClient.get<OppsResp>(
+    ate(ghlClient.get<OppsResp>(
       `/opportunities/search?location_id=${group.locationId}&contact_id=${group.contactId}&limit=5`,
-    ) as Promise<OppsResp>,
+    ) as Promise<OppsResp>, "oportunidades"),
   ]);
   console.log(`[GHL] parallel fetch done in ${Date.now() - ghlStart}ms`);
 
@@ -2019,6 +2134,13 @@ async function processGroup(
     (messagesSettled.status === "rejected" ? ehCrmForaDoAr(messagesSettled.reason) : !convId)
   ) {
     throw new CrmForaDoArError(motivoDaQueda(contactSettled.reason));
+  }
+  // Um dos dois travou: também espera um minuto. Antes do limite a função morria aqui e o lead
+  // voltava em 5 minutos, com o histórico; seguir sem ele seria trocar um atraso por uma gafe.
+  for (const leitura of [messagesSettled, contactSettled]) {
+    if (leitura.status === "rejected" && leitura.reason instanceof DeadlineExceededError) {
+      throw new CrmForaDoArError(motivoDaQueda(leitura.reason));
+    }
   }
 
   // H89 — "Regras de desligamento" do agente (Hub → tag/campo), aplicadas AQUI
@@ -2341,57 +2463,41 @@ async function processGroup(
 
   // H141: a equipe atendeu na mão enquanto o lead esperava o CRM voltar, e a resposta atrasada da
   // IA entraria por cima. O F52 logo acima não pega este caso quando a IA nunca falou com o lead
-  // (uma resposta só pode ser a boas-vindas automática). Vale para todo agente, inclusive o que não
-  // pausa com humano: aqui a pergunta do lead já foi respondida.
+  // (uma resposta só pode ser a boas-vindas automática). Cala só este turno, em qualquer agente:
+  // aqui a pergunta do lead já foi respondida.
   if (
     group.esperandoCrmDesde &&
     !candidatoRemarcacao &&
     messagesSettled.status === "fulfilled" &&
     messagesSettled.value
   ) {
-    const { data: enviosDaIa } = await supabase
-      .from("execution_log")
-      .select("action_payload")
-      .eq("location_id", group.locationId)
-      .eq("contact_id", group.contactId)
-      .in("action_type", ["send_message", "send_error_message", "book_blocked_no_contact"])
-      .eq("success", true)
-      .order("created_at", { ascending: false })
-      .limit(30);
-    const equipe = equipeRespondeuNaEspera(
+    const [{ data: enviosDaIa }, { data: conversa }] = await Promise.all([
+      supabase
+        .from("execution_log")
+        .select("action_payload")
+        .eq("location_id", group.locationId)
+        .eq("contact_id", group.contactId)
+        .in("action_type", ["send_message", "send_error_message", "book_blocked_no_contact"])
+        .eq("success", true)
+        .order("created_at", { ascending: false })
+        .limit(30),
+      supabase.from("conversation_state").select("ai_resumed_at").eq("agent_id", agent.id).eq("contact_id", group.contactId).maybeSingle(),
+    ]);
+    const religada = Date.parse(String((conversa as { ai_resumed_at?: string | null } | null)?.ai_resumed_at));
+    const equipeEm = equipeRespondeuNaEspera(
       messagesSettled.value.messages?.messages || [],
       { textos: extractAiSentTexts(enviosDaIa), ids: extractAiSentIds(enviosDaIa) },
-      limitesDoLote(group).ultima,
+      { primeiraDoLead: limitesDoLote(group).primeira, religadaEmMs: Number.isNaN(religada) ? 0 : religada },
     );
-    if (equipe) {
-      // Só desliga a IA na conversa quando foi gente com certeza e o agente já pausa com humano.
-      const pausou = equipe.pessoa && (autoPauseLigado || equipeTiraIa);
-      const nowIso = new Date().toISOString();
-      if (pausou) {
-        await supabase.from("conversation_state").upsert(
-          {
-            agent_id: agent.id,
-            location_id: group.locationId,
-            contact_id: group.contactId,
-            conversation_id: group.conversationId || convId || "",
-            status: "handed_off",
-            ai_paused_at: nowIso,
-            ai_paused_reason: "auto_pause:human_message:history",
-            updated_at: nowIso,
-          },
-          { onConflict: "agent_id,contact_id" },
-        );
-      }
-      log("log", `H141: a equipe respondeu durante a queda do CRM (${equipe.em}), a IA não entra por cima${pausou ? " e pausa" : ""}`);
+    if (equipeEm) {
+      log("log", `H141: a equipe respondeu durante a queda do CRM (${equipeEm}), a IA não entra por cima`);
       await supabase.from("execution_log").insert({
         agent_id: agent.id,
         conversation_id: group.conversationId || convId || "",
         contact_id: group.contactId,
         location_id: group.locationId,
-        // `ai_paused_skip` de propósito (e não um tipo novo): a medição de latência já conta esse
-        // tipo como silêncio COM motivo.
         action_type: "ai_paused_skip",
-        action_payload: { reason: "crm_fora_equipe_respondeu", equipe_em: equipe.em, pausou, messages_swallowed: group.messages.length },
+        action_payload: { reason: "crm_fora_equipe_respondeu", equipe_em: equipeEm, messages_swallowed: group.messages.length },
         success: true,
       });
       return;

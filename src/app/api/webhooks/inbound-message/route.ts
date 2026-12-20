@@ -81,6 +81,8 @@ async function isSparkbotHub(locationId: string | undefined): Promise<boolean> {
   }
 }
 import { GHLClient } from "@/lib/ghl/client";
+import { LIMITE_DA_LEITURA_MS } from "@/lib/ghl/crm-fora";
+import { withDeadline } from "@/lib/utils/deadline";
 import { regraQueDesliga, descreveRegra, type ContatoParaRegras } from "@/lib/queue/deactivation";
 import type { DeactivationRule } from "@/types/agent";
 import { extractAudioUrl } from "@/lib/ai/audio-transcriber";
@@ -1089,7 +1091,8 @@ async function checkDeactivationRules(
 
   try {
     const client = new GHLClient(companyId, locationId);
-    const contact = await client.get<{ contact: ContatoParaRegras }>(`/contacts/${contactId}`);
+    // H141: com limite, para um CRM travado não matar o webhook antes de a mensagem entrar na fila.
+    const contact = await withDeadline(client.get<{ contact: ContatoParaRegras }>(`/contacts/${contactId}`), LIMITE_DA_LEITURA_MS, "contato");
     // H89: a decisão em si vive em queue/deactivation.ts, compartilhada com o
     // processor e o runner de follow-up — antes só este webhook aplicava a
     // regra, e os toques já agendados saíam mesmo com a IA desligada.

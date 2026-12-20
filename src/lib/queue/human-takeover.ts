@@ -399,15 +399,18 @@ export function pareceEcoDoEnvio(args: {
  *    texto e ligação não cala ela).
  * Fica de fora: automação (`ehSaidaAutomatica`), atividade do CRM e o que é
  * nosso (id ou texto de um envio que a IA registrou).
+ * `ignora` tira do caminho o que o chamador sabe que não é pessoa (H141).
  */
 export function contatoDaEquipe<T extends MensagemDoHistoricoGhl>(
   mensagens: T[],
   ia: { textos: string[]; ids: string[]; midiaNossaEm?: string[] },
+  ignora?: (m: T) => boolean,
 ): T | null {
   const saidas = [...mensagens]
     .filter((m) => m.direction === "outbound")
     .sort((a, b) => Date.parse(String(b.dateAdded)) - Date.parse(String(a.dateAdded)));
   for (const m of saidas) {
+    if (ignora?.(m)) continue;
     if (ehLigacao(m.messageType)) {
       if (m.userId) return m;
       continue;
@@ -427,6 +430,16 @@ export function contatoDaEquipe<T extends MensagemDoHistoricoGhl>(
 export const JANELA_DIALOGO_MS = 24 * 60 * 60 * 1000;
 /** Resposta mais rápida que isto é robô (auto-resposta, fluxo "espera a resposta"), não pessoa. */
 export const RESPOSTA_HUMANA_MIN_MS = 15_000;
+
+/** A saída é auto-resposta: sem usuário do CRM e segundos depois de o lead escrever (H141)? */
+export function ehRespostaDeRobo<T extends MensagemDoHistoricoGhl>(m: T, mensagens: T[]): boolean {
+  if (m.userId || ehLigacao(m.messageType)) return false;
+  const t = Date.parse(String(m.dateAdded));
+  return mensagens.some((o) => {
+    const depois = t - Date.parse(String(o.dateAdded));
+    return o.direction === "inbound" && depois >= 0 && depois < RESPOSTA_HUMANA_MIN_MS;
+  });
+}
 
 /**
  * H132: a equipe respondeu o lead pelo menos 2 vezes nas últimas 24 h (cada

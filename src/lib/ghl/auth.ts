@@ -7,6 +7,7 @@ import {
 } from "./company-token-cache";
 import { GHL_API_BASE, GHL_API_VERSION } from "@/lib/utils/constants";
 import type { GHLTokenResponse } from "@/types/ghl";
+import { LIMITE_DA_LEITURA_MS } from "./crm-fora";
 import { refreshCompanyToken } from "./token-refresher";
 import { reportError } from "@/lib/admin-signals/report-error";
 
@@ -276,6 +277,10 @@ async function realFetchLocationToken(
       companyId,
       locationId,
     }),
+    // H141: sem limite, um CRM travado prendia o lote inteiro até a função morrer. Só neste pedido,
+    // que pode ser refeito à vontade: a renovação da chave da empresa troca o refresh token, e
+    // abandonar a resposta dela no meio perderia o novo.
+    signal: AbortSignal.timeout(LIMITE_DA_LEITURA_MS),
   });
 
   if (!response.ok) {
