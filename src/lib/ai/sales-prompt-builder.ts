@@ -117,7 +117,7 @@ export interface PromptContext {
    */
   ausenciaLead?: { rotulo: string | null; semVolta: boolean } | null;
   /** H140: agente que oferece o quanto antes (as opções já escolhidas pelo código). */
-  quantoAntes?: Pick<QuantoAntes, "opcoes" | "antecedenciaMin" | "ultimaOferta"> | null;
+  quantoAntes?: Pick<QuantoAntes, "opcoes" | "antecedenciaMin" | "ultimaOferta" | "ordem"> | null;
   /** Só o laboratório (`/api/agents/test`) preenche: mede um texto de "como propor" no lugar exato do texto do código. */
   comoProporLab?: string | null;
   feedback?: FeedbackItem[];
@@ -309,9 +309,9 @@ Data/hora agora: ${ctx.currentDate}
 Timezone: ${ctx.timezone}
 ${turnStateBlock}`);
 
+  const pending: string[] = [];
   if (ctx.config.data_fields.length > 0) {
     const collected: string[] = [];
-    const pending: string[] = [];
     for (const field of ctx.config.data_fields) {
       const value = findFieldValue(field, ctx.collectedData);
       if (value) {
@@ -374,7 +374,7 @@ Agora no timezone do lead: ${currentTime}
 ${calLead.block}
 ${ctx.availableSlots}
 
-${textoDeComoPropor(ctx)}
+${textoDeComoPropor(ctx, faltaParaAgendar(ctx, pending))}
 Copie da lista o dia da semana, a data e a hora JUNTOS, da mesma linha: o horário de um dia não vale para outro dia. Todo horário que você oferecer é conferido com a agenda antes de sair. Escreva a data por extenso ("terça, 10 de novembro"), nunca com barra.
 Se o lead perguntar "qual o último horário?" ou um horário específico, responda SEMPRE com base na lista acima (ela já mostra o último horário real de cada dia). Nunca diga que um horário não existe sem checar a lista.`);
       const siglaLista = siglaDoFuso(ctx.timezone);
@@ -695,23 +695,68 @@ Ao agendar com sucesso, defina conversation_status = "booked".${goldenRule}${fle
   }
 }
 
-/** Como escolher as opções da lista: as mais próximas (H140) ou 2 espaçadas (padrão). */
-function textoDeComoPropor(ctx: PromptContext): string {
+/**
+ * Como escolher as opções da lista: as mais próximas (H140) ou 2 espaçadas (padrão). `faltam` são
+ * os dados obrigatórios que o lead ainda não deu.
+ */
+function textoDeComoPropor(ctx: PromptContext, faltam: readonly string[]): string {
   if (ctx.comoProporLab) return ctx.comoProporLab;
-  const { opcoes = [], antecedenciaMin: min = 0, ultimaOferta = null } = ctx.quantoAntes ?? {};
+  const { opcoes = [], antecedenciaMin: min = 0, ultimaOferta = null, ordem = null } = ctx.quantoAntes ?? {};
   if (opcoes.length === 0) {
     return `Ao PROPOR, ofereça 2 opções ESPAÇADAS da lista (datas OU horários diferentes) — nunca duas coladas tipo "11:30 ou 12:00". Se a lista só tiver 1 opção, ofereça 1 (não invente uma segunda).`;
   }
   const folga = min > 0 ? ` (a lista já começa ${min % 60 === 0 ? `${min / 60} hora${min === 60 ? "" : "s"}` : `${min} minutos`} depois de agora)` : "";
   // As opções mudam a cada meia hora: "a primeira" é a que ele leu, não a primeira de agora.
   const ultima =
-    ultimaOferta === null ? ""
+    ultimaOferta === null || ordem ? ""
     : ultimaOferta.length === 0
       ? "\nOs horários da SUA ÚLTIMA OFERTA já saíram da lista: se ele aceitar um deles, diga que esse já não dá e ofereça os de cima, sem agendar neste turno."
       : `\nDA SUA ÚLTIMA OFERTA ainda está livre: ${ultimaOferta.join("; ")}. Se ele aceitar ("a primeira", "às 2"), agende exatamente o que ele leu, não os de cima; se for um que já saiu da lista, diga que esse já não dá e ofereça os de cima.`;
-  return `REUNIÃO O QUANTO ANTES${folga}. Ao PROPOR, ofereça ${opcoes.length === 1 ? "esta, a única que a agenda tem" : "estas 2, as mais próximas da agenda, nesta ordem"}:
+  return `${ordem ? `${textoDaOrdem(ordem, ctx, faltam)}\n` : ""}REUNIÃO O QUANTO ANTES${folga}. Ao PROPOR, ofereça ${opcoes.length === 1 ? "esta, a única que a agenda tem" : "estas 2, as mais próximas da agenda, nesta ordem"}:
 ${opcoes.map((o, i) => `${i + 1}) ${o}`).join("\n")}${ultima}
 Só use outros horários da lista quando o lead já disse um dia, um período ou um limite ("depois das 7", "sábado", "semana que vem") ou não pode nestes: aí ofereça os 2 mais próximos DENTRO do que ele disse, com umas 2 horas entre um e outro quando der. Nunca pule para outro dia por conta própria.`;
+}
+
+/**
+ * O que ainda falta para poder agendar. A "REGRA DE OURO" do recrutamento agenda mesmo sem os
+ * campos, dia ou hora da reunião é justamente o que o lead está escolhendo, e o estado que veio do
+ * cadastro já está no prompt.
+ */
+function faltaParaAgendar(ctx: PromptContext, pending: readonly string[]): string[] {
+  if (ctx.agentType === "recruitment_agent") return [];
+  const sabeOEstado = !!ctx.collectedData["contact.state"];
+  return pending.filter(
+    (rotulo) =>
+      !/hor[áa]rio|agendamento|reuni[ãa]o|disponibilidade|\bdia\b/i.test(rotulo) &&
+      !(sabeOEstado && /\bestado\b(?! civil)/i.test(rotulo)),
+  );
+}
+
+/**
+ * H142: qual é "a primeira" e qual é "a segunda" da oferta que o lead acabou de ler. Sem isto o
+ * modelo lia "a segunda" como segunda-feira, e "a primeira" como a primeira das opções de agora.
+ * Só diz o que NÓS escrevemos: se o lead escolheu, e qual, continua com o modelo.
+ */
+function textoDaOrdem({ opcoes: [a, b], mesmoDia }: NonNullable<QuantoAntes["ordem"]>, ctx: PromptContext, faltam: readonly string[]): string {
+  // Só a 1ª cai na segunda-feira: "a segunda" pode ser as duas coisas, e quem sabe é o lead.
+  const ambigua = a.segundaFeira && !b.segundaFeira;
+  const [nome1, nome2] = ambigua ? ["1ª opção", "2ª opção"] : ['"a primeira"', '"a segunda"'];
+  const livres = !!a.fala && !!b.fala;
+  const aceite = faltam.length > 0
+    ? `o horário é esse, sem oferecer de novo. Ainda falta: ${faltam.join(", ")}. Se ele não disse na conversa e você perguntou menos de 2 vezes, faça só essa pergunta, repetindo o dia e a hora que ele escolheu; senão, agende assim mesmo.`
+    : ctx.config.post_booking?.require_contact_before_booking
+      ? "o horário é esse, sem oferecer de novo. Agende só depois do contato e da confirmação."
+      : "agende exatamente esse, sem oferecer de novo.";
+  const nota =
+    ambigua ? ' Se ele respondeu só "a segunda", NÃO agende nem peça outro dado ainda: pode ser a 2ª opção ou a segunda-feira. Pergunte só qual das duas.'
+    : !livres ? ""
+    : mesmoDia && a.segundaFeira ? ' "A segunda" é a segunda opção. Já "na segunda" ou "segunda está bom" é só o dia, e os dois são nesse dia: pergunte a hora.'
+    : mesmoDia ? " Se ele disser só o dia, não escolheu: os dois são no mesmo dia, pergunte a hora."
+    : "";
+  return `SUA ÚLTIMA MENSAGEM ofereceu dois horários${livres ? ", e os dois ainda estão livres" : ""}. Na ordem em que o lead leu:
+- ${nome1} = ${a.fala ?? "já não está livre"}
+- ${nome2} = ${b.fala ?? "já não está livre"}
+Se ele escolheu ${livres ? "um dos dois" : "o que está livre"}, ${aceite}${livres ? "" : " Se escolheu o outro, diga em 1 frase que esse já não dá e ofereça as opções abaixo, sem agendar neste turno."}${nota}`;
 }
 
 function buildRecruitmentSection(ctx: PromptContext): string {
