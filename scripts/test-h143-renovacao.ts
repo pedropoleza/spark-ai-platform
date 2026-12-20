@@ -1,10 +1,11 @@
 /**
  * H143: a renovação da chave do CRM nunca troca sem ter onde gravar, e insiste depois de trocar.
  *
- * Roda: npx tsx -r tsconfig-paths/register scripts/test-h143-renovacao.ts
+ * Roda: node --import tsx scripts/test-h143-renovacao.ts
  *
  * Nada de rede: o `fetch` é trocado por um mundo falso com os dois bancos e um CRM que troca o
- * refresh_token a cada uso, como o de verdade. Quem usa um refresh_token já usado leva invalid_grant.
+ * refresh_token a cada uso, como o de verdade (medido em 19/12/2026): o refresh_token recém-usado
+ * ainda devolve o MESMO par por 30 s; depois disso, e para quem chega no mesmo instante, invalid_grant.
  */
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://principal.teste";
 process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY = "x";
@@ -40,6 +41,10 @@ interface Mundo {
   noPrincipal: (op: Op, n: number) => Modo;
   naCopia: (op: Op, n: number) => Modo;
   crm?: () => Response;
+  /** O que acontece com a resposta da n-ésima troca, depois de o CRM já ter trocado. */
+  linha?: (n: number) => "chega" | "cai" | "some" | "atrasa" | "corrida";
+  /** Enquanto vale a tolerância, o refresh_token usado devolve isto. */
+  repete?: { rt: string; corpo: unknown };
   aoLer?: () => void;
 }
 let m: Mundo;
@@ -70,11 +75,22 @@ globalThis.fetch = (async (alvo: RequestInfo | URL, init: RequestInit = {}) => {
     m.pedidosAoCrm.push(rt);
     m.ordem.push("crm");
     if (m.crm) return m.crm();
-    if (rt !== m.valido) return json({ error: "invalid_grant", error_description: "This refresh token is invalid" }, 400);
-    m.trocas++;
-    m.valido = `rt-${m.trocas}`;
-    relogio += 1_000;
-    return json({ ...par(m.valido, relogio), updated_at: undefined, userType: "Company", companyId: CO, userId: "u", isBulkInstallation: true });
+    const linha = m.linha?.(m.pedidosAoCrm.length) ?? "chega";
+    if (linha === "corrida") return json({ error: "invalid_grant", error_description: "This refresh token is invalid" }, 400);
+    if (m.repete?.rt !== rt) {
+      if (rt !== m.valido) return json({ error: "invalid_grant", error_description: "This refresh token is invalid" }, 400);
+      m.trocas++;
+      m.valido = `rt-${m.trocas}`;
+      relogio += 1_000;
+      const novo = { ...par(m.valido, relogio), updated_at: undefined, userType: "Company", companyId: CO, userId: "u", isBulkInstallation: true };
+      if (linha === "chega") return json(novo);
+      m.repete = { rt, corpo: novo };
+    }
+    const corpoNovo = m.repete!.corpo;
+    if (linha === "cai") throw new TypeError("fetch failed");
+    if (linha === "some") return new Promise<Response>(() => {});
+    if (linha === "atrasa") return new Promise<Response>((r) => setTimeout(() => r(json(corpoNovo)), 90));
+    return json(corpoNovo);
   }
   if (url.pathname.endsWith("/admin_signals")) {
     if (metodo === "POST") m.sinais.push(String(init.body));
@@ -121,7 +137,7 @@ const erroDe = (p: Promise<unknown>) => p.then(() => "", (e: Error) => e.message
 async function main() {
   setInterval(() => {}, 1_000); // AbortSignal.timeout não segura o processo; aqui não há conexão aberta que segure
   const { PRAZOS, refreshAllCompanyTokens, refreshCompanyToken, exchangeAuthCode } = await import("@/lib/ghl/token-refresher");
-  Object.assign(PRAZOS, { tentativaMs: 40, pausaMs: 10, antesMs: 150, depoisMs: 400, folgaDaCopiaMs: 60 });
+  Object.assign(PRAZOS, { tentativaMs: 40, pausaMs: 10, antesMs: 150, trocaMs: 50, depoisMs: 400, folgaDaCopiaMs: 60 });
   const calado = console.warn;
   console.warn = () => {};
   console.error = () => {};
@@ -152,6 +168,39 @@ async function main() {
   mundo({ noPrincipal: (op, n) => ((op === "ler" && n <= 3) || (op === "ensaiar" && n === 1) ? "trava" : "ok") });
   r = await refreshAllCompanyTokens();
   confere("presa na leitura e no ensaio também", r.refreshed === 1 && m.trocas === 1 && m.principal?.refresh_token === "rt-1", r);
+
+  console.log("=== a resposta da troca não chega ===");
+  for (const [nome, linha] of [
+    ["a conexão cai depois de o CRM trocar", (n: number) => (n === 1 ? "cai" : "chega")],
+    ["a resposta nunca vem", (n: number) => (n === 1 ? "some" : "chega")],
+    ["cai duas vezes", (n: number) => (n <= 2 ? "cai" : "chega")],
+    ["duas renovações no mesmo instante: a recusa é falsa", (n: number) => (n === 1 ? "corrida" : "chega")],
+  ] as const) {
+    mundo({ linha });
+    r = await refreshAllCompanyTokens();
+    confere(`${nome}: pede de novo e salva o par`, r.refreshed === 1 && m.trocas === 1 && m.principal?.refresh_token === "rt-1" && m.copia?.refresh_token === "rt-1", [r, m.pedidosAoCrm]);
+  }
+  mundo({ linha: (n) => (n === 1 ? "atrasa" : "corrida") });
+  r = await refreshAllCompanyTokens();
+  confere("a primeira demora e as seguintes são recusadas: vale a primeira", r.refreshed === 1 && m.principal?.refresh_token === "rt-1" && m.pedidosAoCrm.length > 1, [r, m.pedidosAoCrm]);
+  mundo({ linha: () => "cai" });
+  r = await refreshAllCompanyTokens();
+  confere("não chega nunca: três tentativas e falha, com o motivo", r.failed === 1 && m.pedidosAoCrm.length === 3 && r.failures[0].error === "fetch failed", [r.failures, m.pedidosAoCrm]);
+  mundo();
+  r = await refreshAllCompanyTokens();
+  confere("chegou de primeira: um pedido só", m.pedidosAoCrm.length === 1 && r.refreshed === 1, m.pedidosAoCrm);
+  let n502 = 0;
+  mundo();
+  m.crm = () => { if (++n502 === 1) m.crm = undefined; return new Response("bad gateway", { status: 502 }); };
+  r = await refreshAllCompanyTokens();
+  confere("erro do servidor do CRM: tenta de novo", r.refreshed === 1 && m.principal?.refresh_token === "rt-1", r);
+  mundo();
+  let pedidos = 0;
+  m.crm = () => (++pedidos === 1
+    ? new Response("bad gateway", { status: 502 })
+    : json({ error: "invalid_grant", error_description: "This refresh token is invalid" }, 400));
+  r = await refreshAllCompanyTokens();
+  confere("falhas diferentes: os dois motivos aparecem, uma vez cada", /502/.test(r.failures[0].error) && r.failures[0].error.split("invalid_grant").length === 2, r.failures);
 
   console.log("=== banco fora ANTES da troca: não troca ===");
   mundo({ noPrincipal: (op) => (op === "ensaiar" ? "recusa" : "ok") });
@@ -233,12 +282,12 @@ async function main() {
   confere("dois pedidos juntos, uma troca", m.trocas === 1 && a.refresh_token === b.refresh_token);
   mundo({ valido: "outro" });
   confere("autorização perdida: o erro do CRM aparece", /invalid_grant/.test(await erroDe(refreshCompanyToken(CO))));
-  confere("e ela não fica batendo no CRM", /cooldown/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 1);
+  confere("e ela não fica batendo no CRM", /cooldown/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 3);
   const agora = Date.now;
   Date.now = () => agora() + 60_000;
-  confere("um minuto depois ainda espera", /cooldown/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 1);
+  confere("um minuto depois ainda espera", /cooldown/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 3);
   Date.now = () => agora() + 6 * 60_000;
-  confere("seis minutos depois tenta de novo", /invalid_grant/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 2, m.pedidosAoCrm);
+  confere("seis minutos depois tenta de novo", /invalid_grant/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 6, m.pedidosAoCrm);
   Date.now = () => agora() + 20 * 60_000;
   mundo({ crm: () => new Response("bad gateway", { status: 502 }) });
   confere("CRM fora: falha comum", /502/.test(await erroDe(refreshCompanyToken(CO))));

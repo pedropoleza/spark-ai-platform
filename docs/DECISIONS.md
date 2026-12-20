@@ -1701,7 +1701,8 @@ emergência:
    dela que se parte.
 2. **Ensaia a gravação** no banco principal: regrava o carimbo da linha com o próprio valor. Não leu
    ou não gravou em 15 s? **Não troca.** A chave atual vale até 24 h e há cinco renovações por dia.
-3. Troca.
+3. **Troca, repetindo se a resposta não vier.** Até três tentativas: a seguinte sai quando a anterior
+   falha ou passa de 10 s calada, nenhuma é abandonada, e vale a primeira que trouxer o par.
 4. Grava nos dois **ao mesmo tempo**, insistindo por até 60 s, 8 s por tentativa (banco travado não
    devolve nem erro). Um que confirme já salva. Com o principal salvo, a cópia tem 5 s: não segura
    quem está sendo atendido.
@@ -1710,6 +1711,14 @@ Se os dois recusarem até o fim, o erro diz `PAR NOVO PERDIDO ... invalid_grant`
 o vigia do OS traduz para "a autorização do app se perdeu". A autorização nova (`exchangeAuthCode`)
 grava pelo mesmo caminho.
 
+**Por que repetir a troca é seguro.** O refresh_token usado ainda é aceito por 30 s, e nesse prazo o CRM
+devolve **o mesmo par**. Medido em 19/12 com a chave da conta da própria Spark: par igual aos 9 s,
+aceito aos 28, recusado aos 35, 50, 65 e 100, com o par novo sempre valendo. Se a conexão cai depois
+de o CRM trocar, a segunda tentativa recupera o par. Duas trocas no mesmo instante fazem uma delas
+ouvir `invalid_grant` à toa, e por isso a recusa também se repete. Com a chave da agência não deu para
+medir (a autorização estava perdida); se lá o prazo não existir, repetir não piora: reusar a chave
+nunca cancelou o par novo.
+
 **Autorização perdida não fica batendo no CRM.** Depois de um `invalid_grant` a renovação de
 emergência espera 5 min naquela instância (era 10 s). Perto do vencimento cada pedido de chave de
 conta disparava uma tentativa.
@@ -1717,7 +1726,7 @@ conta disparava uma tentativa.
 **Limite conhecido.** Se a função morrer entre a resposta do CRM e a gravação, o par se perde. Na
 rotina agendada o limite subiu de 60 para 120 s, acima do pior caso somado.
 
-**Conferido:** o teste `scripts/test-h143-renovacao.ts` (41 verificações, um mundo falso com uso único
-de verdade) reproduz no código anterior o erro de 19/12 palavra por palavra; 23 proteções desligadas
+**Conferido:** o teste `scripts/test-h143-renovacao.ts` (50 verificações, um mundo falso com uso único
+de verdade) reproduz no código anterior o erro de 19/12 palavra por palavra; 30 proteções desligadas
 uma a uma são percebidas; o ensaio foi provado no banco real com a linha de teste do
 `test-espelho-token.ts`.

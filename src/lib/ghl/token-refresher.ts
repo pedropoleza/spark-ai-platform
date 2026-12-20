@@ -40,6 +40,8 @@ export const PRAZOS = {
   pausaMs: 1_500,
   /** Ler e ensaiar, ANTES da troca: aqui desistir não custa nada, a chave atual vale até 24 h. */
   antesMs: 15_000,
+  /** Sem resposta da troca neste tempo, sai outra tentativa (a anterior continua valendo). */
+  trocaMs: 10_000,
   /** Gravar, DEPOIS da troca: aqui desistir perde a autorização do app. */
   depoisMs: 60_000,
   /** Com o par salvo no banco principal, quanto ainda se espera pela cópia. */
@@ -127,6 +129,29 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
   }
 
   return (await r.json()) as GHLTokenResponse;
+}
+
+/**
+ * Troca o refresh_token sem perder a resposta no caminho. Por 30 s o CRM responde ao refresh_token
+ * já usado com O MESMO par (medido em 19/12/2026: igual aos 9 s, aceito aos 28, recusado aos 35),
+ * então repetir é seguro, e é o que salva a autorização quando a conexão cai depois da troca.
+ * Repete também a recusa: duas trocas no mesmo instante fazem uma delas ouvir invalid_grant à toa.
+ */
+async function trocar(refreshToken: string): Promise<GHLTokenResponse> {
+  const tentativas: Promise<GHLTokenResponse>[] = [];
+  for (let i = 0; i < 3; i++) {
+    const esta = refreshOneToken(refreshToken);
+    tentativas.push(esta);
+    const veio = await Promise.race([
+      esta.then(() => true, () => espera(PRAZOS.pausaMs)),
+      espera(PRAZOS.trocaMs),
+    ]);
+    if (veio) break;
+  }
+  // Nenhuma é abandonada: vale a primeira que responder com o par, mesmo a que demorou.
+  return Promise.any(tentativas).catch((e: AggregateError) => {
+    throw new Error([...new Set(e.errors.map(textoDoErro))].join(" | "));
+  });
 }
 
 /** Lê o par da "Token Refresher", a cópia no projeto GHL Token. */
@@ -220,7 +245,7 @@ async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<
  *
  *   1. Lê os dois bancos e parte do par mais novo.
  *   2. Ensaia a gravação. Não gravou? Não troca: a chave atual continua valendo.
- *   3. Troca.
+ *   3. Troca, repetindo se a resposta não vier.
  *   4. Guarda nos dois, insistindo.
  */
 async function renovarSemPerder(companyId: string): Promise<GHLTokenResponse> {
@@ -244,7 +269,7 @@ async function renovarSemPerder(companyId: string): Promise<GHLTokenResponse> {
       if (!intacta && volta < 3) continue;
     }
 
-    const tokens = await refreshOneToken(par.refresh_token);
+    const tokens = await trocar(par.refresh_token);
     await guardarPar(companyId, tokens);
     return tokens;
   }
