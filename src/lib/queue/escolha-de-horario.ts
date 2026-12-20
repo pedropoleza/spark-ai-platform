@@ -17,7 +17,7 @@
 
 import { parseWeekdayPt } from "@/lib/account-assistant/weekday-guard";
 import { coerceStartTimeToTimezone } from "@/lib/ai/slot-guard";
-import { lerDatas } from "@/lib/queue/datas-lead";
+import { diaEMes, lerDatas } from "@/lib/queue/datas-lead";
 import { diferencaMinutos } from "@/lib/queue/lead-timezone";
 
 export interface FalaAnterior {
@@ -346,13 +346,28 @@ export function leadEscolheuHorario(p: EscolhaInput): { escolheu: boolean; via: 
   return { escolheu: false, via: null };
 }
 
+/** "hoje" e "amanhã" de uma bolha que não saiu no dia da fala viram a data certa. */
+function comDataPropria(texto: string, em: string | null | undefined, daFala: string | null | undefined, tz: string): string {
+  const [saiu, fala] = [Date.parse(String(em)), Date.parse(String(daFala))];
+  if (isNaN(saiu) || isNaN(fala)) return texto;
+  const ymd = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" });
+  if (ymd.format(saiu) === ymd.format(fala)) return texto;
+  const [y, m, d] = ymd.format(saiu).split("-").map(Number);
+  return texto.replace(/(?<![\p{L}])(depois\s+de\s+amanh[ãa]|amanh[ãa]|hoje)(?![\p{L}]|\s+em\s+dia)/giu, (dito) => {
+    const dia = new Date(Date.UTC(y, m - 1, d + (/^d/i.test(dito) ? 2 : /^a/i.test(dito) ? 1 : 0)));
+    return diaEMes({ d: dia.getUTCDate(), m: dia.getUTCMonth() + 1 });
+  });
+}
+
 /**
  * Junta as saídas seguidas (bolhas do mesmo turno) numa fala só, da mais nova para
- * a mais velha: o dia costuma vir numa bolha e as horas na seguinte.
+ * a mais velha: o dia costuma vir numa bolha e as horas na seguinte. Sem resposta do lead, a fala
+ * junta também o que saiu no dia seguinte: `tz` diz qual é o "amanhã" de cada uma.
  */
 export function agruparFalas(
   mensagens: ReadonlyArray<{ direction?: string | null; body?: string | null; dateAdded?: string | null }>,
   max = 5,
+  tz?: string,
 ): FalaAnterior[] {
   const ordenadas = [...mensagens].sort((a, b) => Date.parse(String(a.dateAdded)) - Date.parse(String(b.dateAdded)));
   const falas: FalaAnterior[] = [];
@@ -364,7 +379,8 @@ export function agruparFalas(
     }
     const texto = String(m.body || "").trim();
     if (!texto) continue;
-    if (aberta) falas[falas.length - 1].texto += `\n${texto}`;
+    const fala = falas[falas.length - 1];
+    if (aberta) fala.texto += `\n${tz ? comDataPropria(texto, m.dateAdded, fala.em, tz) : texto}`;
     else falas.push({ texto, em: m.dateAdded ? String(m.dateAdded) : null });
     aberta = true;
   }

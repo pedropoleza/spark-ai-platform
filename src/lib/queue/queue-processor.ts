@@ -2673,7 +2673,7 @@ async function processGroup(
   const quantoAntesLigado = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0]);
   const falasNossas =
     (antecedencia > 0 || quantoAntesLigado) && messagesSettled.status === "fulfilled"
-      ? agruparFalas((messagesSettled.value?.messages?.messages || []).filter((m) => isChatMessageType(m.messageType)), 20)
+      ? agruparFalas((messagesSettled.value?.messages?.messages || []).filter((m) => isChatMessageType(m.messageType)), 20, location.timezone || "America/New_York")
       : [];
   const lerFala = formatoDataDoAgente((config as { personality?: unknown }).personality) === "us" ? deDataAmericana : undefined;
   let jaOferecidos: string[] = [];
@@ -3012,10 +3012,13 @@ async function processGroup(
         fusoLead: fusoLead?.tz ?? null,
         antecedenciaMin: antecedencia,
         agora: slotsNow,
-        falas: falasNossas,
+        // O que saiu depois da mensagem dele, ele ainda não tinha lido.
+        falas: falasNossas.filter((f) => !(Date.parse(String(f.em)) > limitesDoLote(group).ultima.getTime())),
         jaOferecidos,
         ler: lerFala,
-        semOferta: !!modoRemarcacao || convState?.status === "booked" || (!!agendaAusencia?.semVolta && !agendaAusencia.rotulo),
+        // A equipe pode ter marcado na mão: a conversa não fica "booked", mas a reunião existe.
+        semOferta: !!modoRemarcacao || convState?.status === "booked" || !!leadHistory?.reunioes?.some((r) => Date.parse(r.inicioIso) > Date.now()) || (!!agendaAusencia?.semVolta && !agendaAusencia.rotulo),
+        citado: separarTextoDoLead(group.aggregatedBody || "").citado,
       })
     : null;
 

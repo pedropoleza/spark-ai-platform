@@ -496,7 +496,7 @@ export async function POST(request: NextRequest) {
   const fusoLeadTeste = fusoDoTurnoTeste.fuso;
   // H140: antecedência mínima (paridade com o processor), com o que já foi oferecido mantido.
   const mensagensDaSessao = priorMessages.map((m) => ({ direction: m.role === "user" ? "inbound" : "outbound", body: m.content, dateAdded: m.created_at }));
-  const falasNossasTeste = agruparFalas(mensagensDaSessao, 20);
+  const falasNossasTeste = agruparFalas(mensagensDaSessao, 20, locationTz);
   const lerFalaTeste = formatoDataDoAgente(config.personality) === "us" ? deDataAmericana : undefined;
   const antecedenciaTeste = antecedenciaMinima(config as Parameters<typeof antecedenciaMinima>[0]);
   const quantoAntesLigadoTeste = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0]);
@@ -562,6 +562,7 @@ export async function POST(request: NextRequest) {
         jaOferecidos: jaOferecidosTeste,
         ler: lerFalaTeste,
         semOferta: !!reuniaoMarcadaTeste || (!!agendaAusenciaTeste?.semVolta && !agendaAusenciaTeste.rotulo),
+        citado: separarTextoDoLead(message || "").citado,
       })
     : null;
 
@@ -866,6 +867,7 @@ export async function POST(request: NextRequest) {
     // H140: as opções que o código sugeriu, o que sobrou da última oferta e o fuso que iria para o contato.
     quanto_antes: quantoAntesTeste?.opcoes ?? null,
     ultima_oferta: quantoAntesTeste?.ultimaOferta ?? null,
+    ordem_da_oferta: quantoAntesTeste?.ordem ?? null,
     fuso_no_contato: fusoNoContato,
     model_used: result.model_used ?? null,
   });

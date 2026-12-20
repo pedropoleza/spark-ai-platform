@@ -64,7 +64,7 @@ export function horarioLivreDoLead(texto: string | null | undefined, agora: Date
     for (const hc of horariosCitados(texto)) {
       // duração, não relógio: "daqui a 2 horas", "em 2h", "por 3 horas"
       const idx = texto.indexOf(hc.trecho);
-      if (idx >= 0 && /\b(daqui\s+a|daqui|em|por|h[áa]|uns|umas|mais)\s*$/i.test(texto.slice(Math.max(0, idx - 12), idx)) && /hora|h$/i.test(hc.trecho) && !/noite|tarde|manh|pm|am/i.test(hc.trecho)) continue;
+      if (idx >= 0 && /\b(daqui\s+a|daqui|em|por|h[áa]|uns|umas|mais)\s*$/i.test(texto.slice(Math.max(0, idx - 12), idx)) && /hora|\dh/i.test(hc.trecho) && !/noite|tarde|manh|pm|am/i.test(hc.trecho)) continue;
       for (const h of hc.leituras) {
         const t = hojeAs(agora, tz, h, hc.min);
         if (t.getTime() > limite) {
