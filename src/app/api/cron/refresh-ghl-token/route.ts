@@ -13,7 +13,9 @@
  */
 
 import { NextResponse } from "next/server";
-import { refreshAllCompanyTokens } from "@/lib/ghl/token-refresher";
+import { PRAZOS, refreshAllCompanyTokens } from "@/lib/ghl/token-refresher";
+import { getCompanyToken, isCompanyTokenNearExpiry } from "@/lib/ghl/auth";
+import { cuidarDaReserva } from "@/lib/ghl/reserva-de-conta";
 import { reportError } from "@/lib/admin-signals/report-error";
 import { isAuthorizedCron } from "@/lib/utils/cron-auth";
 
@@ -21,6 +23,11 @@ export const dynamic = "force-dynamic";
 // H143: tem que caber a soma dos prazos da renovação (PRAZOS). Morrer entre a troca e a gravação
 // perde a autorização do app.
 export const maxDuration = 300;
+/**
+ * Depois disto a reserva não começa conta nova. A última pode levar 125 s: ensaio (8), troca com três
+ * tentativas (42), gravação insistindo (60) e as sobras de cada prazo. O que faltar fica para a próxima.
+ */
+const PRAZO_DA_RESERVA_MS = 170_000;
 
 export async function GET(req: Request) {
   if (!isAuthorizedCron(req)) {
@@ -90,6 +97,35 @@ export async function GET(req: Request) {
       });
     }
 
+    // H144: a chave própria de cada conta, TENHA a renovação dado certo ou não. É quando ela falha que
+    // a reserva vai fazer falta, e a chave atual da agência ainda emite por horas. Depois dos alarmes
+    // acima, para não atrasá-los, e sem nunca virar falha da renovação.
+    const reserva = [];
+    for (const companyId of result.empresas) {
+      // Com o banco mudo a leitura não volta nem com erro. Sem a chave da agência, cada conta se renova.
+      const agencia = await Promise.race([
+        getCompanyToken(companyId).catch(() => null),
+        new Promise<null>((r) => setTimeout(r, PRAZOS.tentativaMs, null)),
+      ]);
+      const emite = agencia && !isCompanyTokenNearExpiry(agencia, Date.now(), 0) ? agencia.access_token : null;
+      const placar = await cuidarDaReserva(companyId, emite, startTs + PRAZO_DA_RESERVA_MS).catch((e) => ({
+        contas: 0, novas: 0, semAcesso: 0, falhas: 1, vencendo: 0, erro: e instanceof Error ? e.message : String(e),
+      }));
+      console.log(`[cron:refresh-ghl-token] reserva de contas: ${JSON.stringify(placar)}`);
+      reserva.push({ companyId, ...placar });
+      if (placar.vencendo > 0 || placar.falhas > placar.contas / 10) {
+        reportError({
+          title: "Reserva de chaves de conta não encheu",
+          feature: "cron-refresh-ghl-token",
+          severity: "high",
+          description: "Se a chave da agência morrer agora, as contas sem reserva param de falar com o CRM.",
+          // Com erro vai também para o Sentry: se a causa for o banco, o aviso gravado nele se perde.
+          error: new Error(`reserva de contas: ${JSON.stringify(placar)}`),
+          metadata: { companyId, ...placar },
+        });
+      }
+    }
+
     return NextResponse.json(
       {
         ok: !totalFailure,
@@ -97,6 +133,7 @@ export async function GET(req: Request) {
         refreshed: result.refreshed,
         failed: result.failed,
         failures: result.failures,
+        reserva,
         duration_ms: durationMs,
       },
       // 500 em falha total → Vercel cron loga o run como failed também (não fica
