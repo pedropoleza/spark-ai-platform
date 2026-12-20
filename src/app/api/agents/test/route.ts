@@ -632,6 +632,7 @@ export async function POST(request: NextRequest) {
   // CLAUDE.md): 3ª ocorrência da MESMA pergunta na conversa é bloqueada — 1
   // regeneração com diretiva; se repetir, a re-pergunta é removida.
   {
+    const lead = separarTextoDoLead(message || "").proprio;
     const assistantPrior = conversationTurns.filter((t) => t.role === "assistant").map((t) => t.content);
     const bolhasCand = Array.isArray(result.response.message)
       ? result.response.message.filter((m): m is string => typeof m === "string")
@@ -639,7 +640,7 @@ export async function POST(request: NextRequest) {
         ? [String(result.response.message)]
         : [];
     if (bolhasCand.join("").trim() && assistantPrior.length >= 2) {
-      const veredito = turnRepeatVerdict(bolhasCand.join("\n"), assistantPrior);
+      const veredito = turnRepeatVerdict(bolhasCand.join("\n"), assistantPrior, { lead });
       if (veredito.repeated) {
         const retryRepeat = await processWithAI({
           systemPrompt,
@@ -661,11 +662,11 @@ export async function POST(request: NextRequest) {
                 ? [String(retryRepeat.response.message)]
                 : []
             : [];
-        if (retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior).repeated && retryRepeat.response) {
+        if (retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, { lead }).repeated && retryRepeat.response) {
           result.response.message = retryRepeat.response.message;
           if (retryRepeat.response.actions) result.response.actions = retryRepeat.response.actions;
         } else {
-          const strip = stripRepeatedAsks(bolhasCand, assistantPrior);
+          const strip = stripRepeatedAsks(bolhasCand, assistantPrior, { lead });
           if (strip.stripped && strip.messages.length > 0) result.response.message = strip.messages;
         }
       }

@@ -3226,7 +3226,9 @@ async function processGroup(
   // ocorrência do mesmo pedido é bloqueada: 1 regeneração com diretiva; se
   // repetir de novo, a re-pergunta é REMOVIDA deterministicamente (a parte que
   // responde o lead fica; o fluxo segue sem o dado, como o prompt já mandava).
+  const falaDoLead = separarTextoDoLead(group.aggregatedBody || "");
   if (!group.syntheticTrigger) {
+    const lead = falaDoLead.proprio;
     const assistantPrior = conversationTurns
       .filter((t) => t.role === "assistant")
       .map((t) => t.content);
@@ -3237,7 +3239,7 @@ async function processGroup(
         : [];
     const candTexto = bolhasCand.join("\n");
     if (candTexto.trim() && assistantPrior.length >= 2) {
-      const veredito = turnRepeatVerdict(candTexto, assistantPrior);
+      const veredito = turnRepeatVerdict(candTexto, assistantPrior, { lead });
       if (veredito.repeated) {
         log("warn", `pergunta repetida ${veredito.occurrences}x na conversa — regenerando 1x`);
         const retryRepeat = await processWithAI({
@@ -3263,7 +3265,7 @@ async function processGroup(
                 : []
             : [];
         const retryOk =
-          retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior).repeated;
+          retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, { lead }).repeated;
         if (retryOk && retryRepeat.success && retryRepeat.response) {
           aiResult = retryRepeat;
           await supabase.from("execution_log").insert({
@@ -3276,7 +3278,7 @@ async function processGroup(
             success: true,
           });
         } else {
-          const strip = stripRepeatedAsks(bolhasCand, assistantPrior);
+          const strip = stripRepeatedAsks(bolhasCand, assistantPrior, { lead });
           if (strip.stripped && strip.messages.length > 0) {
             aiResult.response.message = strip.messages;
             await supabase.from("execution_log").insert({
@@ -3305,7 +3307,6 @@ async function processGroup(
   // a oferta determinística), e o agendamento tem que cair no horário que o lead
   // disse no fuso DELE ("2 PM de Austin" não é 2 PM ET). Ver agenda-guard.ts.
   if (!aiResult.parse_failed) {
-    const falaDoLead = separarTextoDoLead(group.aggregatedBody || "");
     const historicoDoTurno =
       messagesSettled.status === "fulfilled" ? messagesSettled.value?.messages?.messages || [] : [];
     const guardaAgenda = await aplicarGuardasDeAgenda({

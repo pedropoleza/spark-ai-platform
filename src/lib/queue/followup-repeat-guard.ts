@@ -19,6 +19,8 @@
  * (regenerar 1x com proibição explícita; repetiu de novo → cancela o toque).
  */
 
+import { normalizarFala } from "@/lib/queue/escolha-de-horario";
+
 const STOPWORDS = new Set(
   (
     "a o as os de do da dos das em no na nos nas um uma que e ou é eh você voce vc " +
@@ -260,6 +262,52 @@ export interface TurnRepeatVerdict extends RepeatVerdict {
   occurrences?: number;
 }
 
+interface TurnRepeatOpts {
+  lookback?: number;
+  maxPriorTurnsWithAsk?: number;
+  /** H146: o que o lead disse neste turno. Se ele está combinando o horário, falar de horário não é insistir. */
+  lead?: string;
+}
+
+// ----------------------------------------------------------------------------
+// H146 (19/12/2026): combinar o horário não é repetir pergunta. Com a oferta já feita duas vezes, a
+// resposta ao "Só depois das 6 pm" saía como "Qual funciona melhor pra você?", sem horário nenhum, e
+// quem respondia "12:00 pm, sim" lia "Sem problema! Qual fica melhor pra vocês?".
+// ----------------------------------------------------------------------------
+
+const DIA_OU_HORA =
+  /\b(?:amanha|segunda|terca|quarta|quinta|sexta|sabado|domingo)\b|\b\d{1,2}\/\d{1,2}\b|\b\d{1,2}\s*(?:h|hs|hrs|am|pm)\b|\b\d{1,2}:\d{2}\b|\bas\s+\d{1,2}\b/;
+const AGENDA = /\b(?:horarios?|turno|agend\w*|remarc\w*|(?:que|qual|algum|outro|melhor)\s+(?:dia|data|periodo))\b/;
+/** Só no que o LEAD escreve: na nossa boca, "hoje" e "quando" também servem para outros assuntos. */
+const TEMPO_DO_LEAD = /\b(?:hoje|manha|tarde|noite|cedo|horas?|dias?|semana|quando|marca|marcar|marcado|marcamos|marque|folga)\b/;
+const RESPOSTA_A_OFERTA =
+  /\b(?:ok|okay|sim|ss|claro|pode|isso|ess[ae]|primeir[oa]|segund[oa]|ultim[oa]|outr[oa]|nenhuma?|qualquer|tanto faz|perfeito|otim[oa]|fechado|combinado|beleza|blz|bora|yes|sure)\b|[👍👌✅]/u;
+const PALAVRAS_DE_FECHO = new Set(
+  "fica ficam ficaria melhor melhores prefere preferem serve servem funciona funcionam bom boa dois duas desses dessas deles delas algum alguma combina encaixa posso confirmar confirmo confirma marcar marco opcao opcoes certo".split(" "),
+);
+
+/** "Qual fica melhor?", "Algum desses serve?": sozinha, sem a oferta, não pergunta nada. */
+function ehFechoDeOferta(frase: string): boolean {
+  const tokens = contentTokens(frase);
+  return tokens.length > 0 && tokens.every((t) => PALAVRAS_DE_FECHO.has(t));
+}
+
+/** Frase NOSSA que oferece, pergunta ou confirma horário, e nada além disso. */
+function ehDeHorario(frase: string): boolean {
+  const t = normalizarFala(frase);
+  if (/\bnascimento\b/.test(t)) return false;
+  const pedeOutroDado = [...familiesOf(contentTokens(frase))].some((f) => f !== "horario");
+  return !pedeOutroDado && (DIA_OU_HORA.test(t) || AGENDA.test(t) || ehFechoDeOferta(frase));
+}
+
+/** O lead está combinando o horário? Ou fala de tempo, ou responde curto ao horário que a gente acabou de oferecer. */
+function leadCombinaHorario(lead: string, ultimaNossa: string): boolean {
+  // Linha de formulário ("Quando gostaria de conversar?: Esta semana") e data de nascimento não são combinação.
+  const t = normalizarFala(lead.replace(/^.*\?:.*$/gm, " ")).replace(/data de nascimento|\(mes[^)]*\)/g, " ");
+  if (DIA_OU_HORA.test(t) || AGENDA.test(t) || TEMPO_DO_LEAD.test(t)) return true;
+  return RESPOSTA_A_OFERTA.test(t) && t.split(/\s+/).length <= 6 && extractAsks(ultimaNossa).some(ehDeHorario);
+}
+
 /**
  * O texto candidato do TURNO repete um pedido que a IA já fez em ≥2 turnos
  * anteriores (dentro do lookback)? 3ª ocorrência = repetido.
@@ -267,12 +315,13 @@ export interface TurnRepeatVerdict extends RepeatVerdict {
 export function turnRepeatVerdict(
   candidate: string,
   priorAssistantTexts: string[],
-  opts: { lookback?: number; maxPriorTurnsWithAsk?: number } = {},
+  opts: TurnRepeatOpts = {},
 ): TurnRepeatVerdict {
   const lookback = opts.lookback ?? 6;
   const maxPrior = opts.maxPriorTurnsWithAsk ?? 2;
   const prior = priorAssistantTexts.slice(-lookback);
-  const candAsks = extractAsks(candidate);
+  const combinando = !!opts.lead && prior.length > 0 && leadCombinaHorario(opts.lead, prior[prior.length - 1]);
+  const candAsks = extractAsks(candidate).filter((ask) => !combinando || !ehDeHorario(ask));
   if (candAsks.length === 0 || prior.length < maxPrior) return { repeated: false };
 
   for (const ask of candAsks) {
@@ -302,22 +351,15 @@ export function turnRepeatVerdict(
 export function stripRepeatedAsks(
   bubbles: string[],
   priorAssistantTexts: string[],
-  opts: { lookback?: number; maxPriorTurnsWithAsk?: number } = {},
+  opts: TurnRepeatOpts = {},
 ): { messages: string[]; stripped: boolean } {
-  let stripped = false;
-  const messages = bubbles
-    .map((b) => {
-      const sentences = b.split(/(?<=[.!?\n])\s*/u).filter((s) => s.trim());
-      const kept = sentences.filter((s) => {
-        const v = turnRepeatVerdict(s, priorAssistantTexts, opts);
-        if (v.repeated) {
-          stripped = true;
-          return false;
-        }
-        return true;
-      });
-      return kept.join(" ").trim();
-    })
+  const frases = bubbles.map((b) => b.split(/(?<=[.!?\n])\s*/u).filter((s) => s.trim()));
+  const tiradas = frases.flat().filter((s) => turnRepeatVerdict(s, priorAssistantTexts, opts).repeated);
+  // H146: saiu a oferta, sai o fecho dela ("Qual fica melhor?" sozinho não pergunta nada).
+  const ficou = frases.flat().filter((s) => !tiradas.includes(s));
+  const semOferta = tiradas.some(ehDeHorario) && !ficou.some((s) => ehDeHorario(s) && !ehFechoDeOferta(s));
+  const messages = frases
+    .map((fs) => fs.filter((s) => !tiradas.includes(s) && !(semOferta && ehFechoDeOferta(s))).join(" ").trim())
     .filter(Boolean);
-  return { messages, stripped };
+  return { messages, stripped: tiradas.length > 0 };
 }
