@@ -1589,7 +1589,8 @@ ficaria preso à toa.
    Cada conta responde por si. Chegou a existir um atalho ("recusa em duas contas vale para todas") e
    ele saiu: duas contas com problema próprio paravam a frota inteira.
 2. O lead volta para `pending`: a cada 60 s nos primeiros 10 minutos, depois a cada 5. Não gasta as
-   3 repetições. Um registro por lead e por queda (`crm_fora_adiado`).
+   3 repetições. Um registro (`crm_fora_adiado`) quando a espera começa e outro a cada mudança do que
+   está fora, tudo ou só o histórico (`so_historico`).
 3. Teto de 48 h contadas **do primeiro adiamento** (quem esperava o expediente de segunda já chega
    "velho"), e a conta recomeça se o CRM respondeu no meio. Depois disso sai com `crm_fora_desistiu`
    e sinal alto, nunca em silêncio.
@@ -1607,11 +1608,14 @@ ficaria preso à toa.
 7. **Um pedido só que não volta não é queda.** Com o limite de 10 s, a segunda tentativa do cliente (que
    só vinha aos 20 s) deixou de existir, e várias regras liberam a IA quando não conseguem ler: ela
    falava com o cliente que tem etiqueta de exclusão, com negócio já fechado e na entrada que é da
-   automação. Passados 4 s sem resposta, sai um segundo pedido e vale o que voltar primeiro
+   automação. Passados 4 s sem resposta, sai um segundo pedido e vale o que **der certo** primeiro
    (`COM_O_LEAD_ESPERANDO`). O primeiro **não** é cancelado: um CRM lento, de 6 s por leitura, continua
-   atendendo. Só em leitura; envio nunca é repetido.
+   atendendo. Falha só conta quando não há outro pedido no ar: valendo a primeira resposta, o segundo
+   recusado na hora (429, 502) derrubava o primeiro, que ia responder. Só em leitura; envio nunca é
+   repetido.
 8. **Só o histórico não vem.** Espera 5 minutos por ele, contados de quando só ele falta, e segue sem,
-   como antes. Quem já vinha de uma queda espera mesmo que ele falhe na hora: é no histórico que se vê
+   como antes. Se no meio o CRM inteiro cai de novo, a conta recomeça na volta: sem isso os 5 minutos já
+   tinham vencido e a IA falava por cima da equipe. Quem já vinha de uma queda espera mesmo que ele falhe na hora: é no histórico que se vê
    se a equipe atendeu. O áudio já transcrito não é transcrito nem cobrado de novo a cada volta.
 
 **Quando o CRM volta.** Responder atrasado tem riscos próprios:
@@ -1657,16 +1661,20 @@ de liga e desliga ficam de fora de propósito: limpar uma salva como `"1\n"` mud
   auto-resposta.
 - Se o histórico continuar fora por mais de 5 minutos depois que o resto voltou, a IA responde sem saber
   se a equipe atendeu.
+- Se **toda** leitura do contato passar de 10 s, com o resto do CRM normal, o lead espera até ela
+  melhorar (teto de 48 h). Seguir sem o contato pularia as regras de público e de desligamento. Em 114
+  turnos reais a pior leitura levou 4 s.
+- Pedido preso continua tentando sozinho depois que o turno acabou, até a função terminar. É só carga a
+  mais, e só com o CRM travado.
 
 **Como acompanhar:** `execution_log.action_type in ('crm_fora_adiado', 'crm_fora_guardado',
 'crm_fora_desistiu')` e `action_payload->>'reason' in ('crm_fora_equipe_respondeu',
-'crm_fora_ja_respondido')`. Quem avisa que a chave parou de renovar é o OS
+'crm_fora_ja_respondido')`. Para saber quantos esperaram, conte contatos, e não linhas. Quem avisa que a chave parou de renovar é o OS
 (`/api/cron/vigia-chave-crm`), cerca de 17 horas antes de ela vencer num caso como este.
 
-**Testes:** `scripts/test-h141-crm-fora.ts` (154 cenas, com banco e CRM simulados e relógio parado).
-Desligando cada conserto, um por vez, o teste reclama nos 37. Os riscos da volta vieram de duas revisões
-independentes antes de publicar: 8 defeitos reais na primeira versão e 4 na segunda (dois deles
-criados pelos próprios consertos da primeira), todos com cena própria hoje. O
-banco simulado de `test-h140-turno-completo` e de `test-targeting-exclusao-ativa` ganhou a chave de
-agência, porque a fila agora confere a chave antes do turno. Suíte inteira nos dois códigos: nenhuma
-diferença.
+**Testes:** `scripts/test-h141-crm-fora.ts` (166 cenas, com banco e CRM simulados e relógio parado).
+Desligando cada conserto, um por vez, o teste reclama nos 40. Os riscos da volta vieram de três revisões
+independentes antes de publicar: 8 defeitos reais na primeira versão, 4 na segunda e 2 na terceira
+(quatro deles criados pelos próprios consertos), todos com cena própria hoje. O banco simulado de
+`test-h140-turno-completo` e de `test-targeting-exclusao-ativa` ganhou a chave de agência, porque a fila
+agora confere a chave antes do turno. Suíte inteira nos dois códigos: nenhuma diferença.

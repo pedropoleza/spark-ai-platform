@@ -354,15 +354,17 @@ async function anotarEspera(
     .eq("success", true) // é o que faz a consulta usar o índice idx_exec_log_contact_action
     .gte("created_at", limitesDoLote(group).primeira.toISOString())
     .order("created_at", { ascending: true })
-    .limit(50);
+    .limit(1000); // quase sempre 1 a 3; 48 h oscilando a cada volta da fila são umas 600
   const linhas = (data as Array<{ action_type: string; created_at: string; action_payload: { so_historico?: boolean } | null }> | null) ?? [];
   if (linhas.length === 0) return;
   group.esperandoCrmDesde = new Date(linhas[0].created_at);
   const guardado = linhas.map((l) => l.action_type).lastIndexOf("crm_fora_guardado");
   const destaQueda = linhas.slice(guardado + 1);
-  const semHistorico = destaQueda.find((l) => l.action_payload?.so_historico);
+  const ultima = destaQueda[destaQueda.length - 1];
   group.quedaDesde = destaQueda[0] && new Date(destaQueda[0].created_at);
-  group.semHistoricoDesde = semHistorico && new Date(semHistorico.created_at);
+  // Cada linha é uma mudança, então a última diz o que falta agora e desde quando. Valer a primeira
+  // fazia os 5 minutos do histórico já terem vencido na volta de uma queda inteira que veio depois.
+  group.semHistoricoDesde = ultima?.action_payload?.so_historico ? new Date(ultima.created_at) : undefined;
 }
 
 /**
@@ -404,8 +406,9 @@ async function respondidoNaEspera(
 
 /**
  * H141: devolve o lead para a fila até o CRM voltar, sem gastar as 3 repetições dos turnos que
- * falham. Uma linha de registro por lead em cada queda (`crm_fora_adiado`), para dar para contar
- * quem ficou esperando. Depois de 48 h sem CRM, sai da fila com registro e sinal.
+ * falham. Registra quando a queda começa e quando muda o que está fora, tudo ou só o histórico
+ * (`crm_fora_adiado`): para saber quem esperou, conte contatos, e não linhas. Depois de 48 h sem CRM,
+ * sai da fila com registro e sinal.
  */
 async function adiarPorCrmFora(
   supabase: ReturnType<typeof createAdminClient>,
@@ -468,7 +471,8 @@ async function adiarPorCrmFora(
     return;
   }
   console.warn(`[Processor] H141: CRM fora do ar, contact=${group.contactId} volta para a fila até ${quando.toISOString()} (${motivo.slice(0, 120)})`);
-  if (group.soFaltouHistorico ? group.semHistoricoDesde : group.quedaDesde) return;
+  const jaRegistrado = group.soFaltouHistorico ? group.semHistoricoDesde : group.quedaDesde && !group.semHistoricoDesde;
+  if (jaRegistrado) return;
   const { error: logErr } = await supabase.from("execution_log").insert({
     ...linha, action_type: "crm_fora_adiado", success: true,
     action_payload: { motivo, mensagens: ids.length, proxima_tentativa: quando.toISOString(), ...(group.soFaltouHistorico && { so_historico: true }) },

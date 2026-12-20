@@ -141,12 +141,23 @@ export class GHLClient {
     }
   }
 
-  /** Só para GET: repetir uma escrita enquanto a primeira ainda pode valer duplicaria a ação. */
-  private comSegundoPedido(pedir: () => Promise<Response>): Promise<Response> {
-    if (!this.segundoPedidoMs) return pedir();
+  /**
+   * Só para GET: repetir uma escrita enquanto a primeira ainda pode valer duplicaria a ação. Vale o
+   * primeiro que der certo. Falha só conta quando não há outro no ar: o segundo recusado na hora não
+   * pode derrubar o primeiro, que ainda vai responder.
+   */
+  private comSegundoPedido<T>(ler: () => Promise<T>): Promise<T> {
+    if (!this.segundoPedidoMs) return ler();
     return new Promise((ok, falhou) => {
-      const relogio = setTimeout(() => void pedir().then(ok, falhou), this.segundoPedidoMs);
-      void pedir().then(ok, falhou).finally(() => clearTimeout(relogio));
+      let noAr = 0;
+      const pedir = () => {
+        noAr++;
+        return ler().then(ok, (err) => {
+          if (--noAr === 0) falhou(err);
+        });
+      };
+      const relogio = setTimeout(pedir, this.segundoPedidoMs);
+      void pedir().finally(() => clearTimeout(relogio));
     });
   }
 
@@ -158,10 +169,12 @@ export class GHLClient {
       });
     }
 
-    return this.retryOnAuth<T>(async () => {
-      const headers = await this.getHeaders();
-      return this.comSegundoPedido(() => this.fetchWithTimeout(url.toString(), { headers }));
-    });
+    return this.comSegundoPedido(() =>
+      this.retryOnAuth<T>(async () => {
+        const headers = await this.getHeaders();
+        return this.fetchWithTimeout(url.toString(), { headers });
+      }),
+    );
   }
 
   async post<T>(path: string, body?: Record<string, unknown>): Promise<T> {
