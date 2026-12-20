@@ -13,7 +13,7 @@
  */
 
 import { NextResponse } from "next/server";
-import { refreshAllCompanyTokens } from "@/lib/ghl/token-refresher";
+import { PRAZOS, refreshAllCompanyTokens } from "@/lib/ghl/token-refresher";
 import { getCompanyToken, isCompanyTokenNearExpiry } from "@/lib/ghl/auth";
 import { cuidarDaReserva } from "@/lib/ghl/reserva-de-conta";
 import { reportError } from "@/lib/admin-signals/report-error";
@@ -24,10 +24,10 @@ export const dynamic = "force-dynamic";
 // perde a autorização do app.
 export const maxDuration = 300;
 /**
- * Depois disto a reserva não começa conta nova. A última pode levar 110 s: ensaio (8), troca com três
- * tentativas (42) e gravação insistindo (60). O que faltar fica para a próxima passagem.
+ * Depois disto a reserva não começa conta nova. A última pode levar 125 s: ensaio (8), troca com três
+ * tentativas (42), gravação insistindo (60) e as sobras de cada prazo. O que faltar fica para a próxima.
  */
-const PRAZO_DA_RESERVA_MS = 180_000;
+const PRAZO_DA_RESERVA_MS = 170_000;
 
 export async function GET(req: Request) {
   if (!isAuthorizedCron(req)) {
@@ -102,19 +102,25 @@ export async function GET(req: Request) {
     // acima, para não atrasá-los, e sem nunca virar falha da renovação.
     const reserva = [];
     for (const companyId of result.empresas) {
-      const agencia = await getCompanyToken(companyId).catch(() => null);
+      // Com o banco mudo a leitura não volta nem com erro. Sem a chave da agência, cada conta se renova.
+      const agencia = await Promise.race([
+        getCompanyToken(companyId).catch(() => null),
+        new Promise<null>((r) => setTimeout(r, PRAZOS.tentativaMs, null)),
+      ]);
       const emite = agencia && !isCompanyTokenNearExpiry(agencia, Date.now(), 0) ? agencia.access_token : null;
       const placar = await cuidarDaReserva(companyId, emite, startTs + PRAZO_DA_RESERVA_MS).catch((e) => ({
-        contas: 0, novas: 0, semAcesso: 0, falhas: 1, erro: e instanceof Error ? e.message : String(e),
+        contas: 0, novas: 0, semAcesso: 0, falhas: 1, vencendo: 0, erro: e instanceof Error ? e.message : String(e),
       }));
       console.log(`[cron:refresh-ghl-token] reserva de contas: ${JSON.stringify(placar)}`);
       reserva.push({ companyId, ...placar });
-      if (placar.falhas > placar.contas / 10) {
+      if (placar.vencendo > 0 || placar.falhas > placar.contas / 10) {
         reportError({
           title: "Reserva de chaves de conta não encheu",
           feature: "cron-refresh-ghl-token",
           severity: "high",
           description: "Se a chave da agência morrer agora, as contas sem reserva param de falar com o CRM.",
+          // Com erro vai também para o Sentry: se a causa for o banco, o aviso gravado nele se perde.
+          error: new Error(`reserva de contas: ${JSON.stringify(placar)}`),
           metadata: { companyId, ...placar },
         });
       }

@@ -40,6 +40,18 @@ interface Mundo {
   demoraMs: number;
   /** Respostas da renovação de conta que se perdem no caminho, depois de o CRM já ter trocado. */
   respostasPerdidas: number;
+  /** Contas cuja resposta da renovação nunca chega, e contas que o CRM diz que não estão ativas. */
+  semResposta: Set<string>;
+  /** A primeira resposta se perde, e quem repete ouve que a renovação já foi usada. */
+  perdeEMorre: Set<string>;
+  inativas: Set<string>;
+  /** As renovações de conta que chegaram ao CRM, aceitas ou não, na ordem. */
+  tentadas: string[];
+  /** Leituras da lista de contas que o banco ainda vai recusar. */
+  listaFora: number;
+  /** Depois de recusar a renovação da agência, o banco para de responder a leitura dela. */
+  emudece: boolean;
+  mudo: boolean;
   aoRenovarConta?: () => void;
 }
 let m: Mundo;
@@ -50,7 +62,7 @@ function mundo(x: Partial<Mundo> = {}) {
     agencia: { access_token: jwt(ms), refresh_token: "rt-agencia", updated_at: new Date(ms).toISOString(), expires_in: 86399 },
     agenciaViva: true, renovacaoViva: true, reserva: new Map(), contas: [], recusaConta: {},
     rtValidos: new Set(), bancoDaReservaFora: false, gravarReservaFora: false, emitidas: [], pedidas: [], renovadas: [], lidasDaReserva: [], sinais: [],
-    juntas: 0, pico: 0, demoraMs: 0, respostasPerdidas: 0, ...x,
+    juntas: 0, pico: 0, demoraMs: 0, respostasPerdidas: 0, semResposta: new Set(), perdeEMorre: new Set(), inativas: new Set(), tentadas: [], listaFora: 0, emudece: false, mudo: false, ...x,
   };
 }
 function guardar(conta: string, restaMs: number, company = CO, idadeMs = 24 * HORA - restaMs): Conta {
@@ -87,16 +99,21 @@ globalThis.fetch = (async (alvo: RequestInfo | URL, init: RequestInit = {}) => {
     const c = new URLSearchParams(String(init.body));
     const rt = c.get("refresh_token")!;
     if (c.get("user_type") === "Company") {
+      m.mudo = m.emudece;
       if (!m.renovacaoViva) return json({ error: "invalid_grant", error_description: "This refresh token is invalid" }, 400);
       return json({ access_token: jwt(Date.now()), refresh_token: "rt-agencia-2", expires_in: 86399, scope: "a", userType: "Company", companyId: CO });
     }
     m.aoRenovarConta?.();
+    const daConta = rt.split("-")[1];
+    if (!m.tentadas.includes(daConta)) m.tentadas.push(daConta);
+    if (m.inativas.has(daConta)) return json({ error: "invalid_grant", error_description: "Location is not active" }, 400);
+    if (m.perdeEMorre.has(daConta) && m.rtValidos.delete(rt)) throw new TypeError("fetch failed");
     const novo = `${rt}+`;
     // Por 30 s o CRM devolve o mesmo par a quem repete (medido em 19/12/2026).
     if (!m.rtValidos.delete(rt) && !m.renovadas.includes(rt)) return json({ error: "invalid_grant", error_description: "This refresh token is invalid" }, 400);
     if (!m.renovadas.includes(rt)) m.renovadas.push(rt);
     m.rtValidos.add(novo);
-    if (m.respostasPerdidas-- > 0) throw new TypeError("fetch failed");
+    if (m.respostasPerdidas-- > 0 || m.semResposta.has(daConta)) throw new TypeError("fetch failed");
     return json({ access_token: `renovada-${rt}`, refresh_token: novo, expires_in: 86399, userType: "Location" });
   }
   const tabela = decodeURIComponent(url.pathname.split("/").pop()!);
@@ -105,12 +122,14 @@ globalThis.fetch = (async (alvo: RequestInfo | URL, init: RequestInit = {}) => {
     return json([]);
   }
   if (tabela === "ghl_company_tokens" || tabela === "Token Refresher") {
+    if (m.mudo && metodo === "GET") return new Promise((_, cai) => init.signal?.addEventListener("abort", () => cai(init.signal!.reason)));
     if (metodo === "PATCH") return json([{ company_id: CO }]);
     if (metodo === "POST") return new Response(null, { status: 201 });
     const l = { company_id: CO, companyId: CO, ...m.agencia };
     return umSo ? json(l) : json([l]);
   }
   if (tabela === "locations") {
+    if (m.listaFora-- > 0) return new Response("upstream connect error", { status: 503 });
     const dela = url.searchParams.get("company_id") === `eq.${CO}`;
     return json([...m.contas, ...(dela ? [] : ["de-outra-agencia"])].map((location_id) => ({ location_id })));
   }
@@ -197,67 +216,110 @@ async function main() {
   const recente = guardar("c", 20 * HORA); // a de 4 h atrás
   let p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
   confere("só quem não tem uma recente, e só as contas desta agência", m.pedidas.sort().join() === "a,b,pausada" && m.reserva.get("c") === recente, m.pedidas);
-  confere("conta pausada não é falha", placar(p) === "4,2,1,0", p);
+  confere("conta pausada não é falha", placar(p) === "4,2,1,0,0", p);
   confere("guarda a renovação e a validade", !!m.reserva.get("b")?.refresh_token && Date.parse(m.reserva.get("b")!.expires_at) > Date.now() + 23 * HORA && m.reserva.get("b")!.company_id === CO, m.reserva.get("b"));
   confere("sem gastar a renovação de ninguém", m.renovadas.length === 0);
   mundo({ contas: ["a", "sem-rt"] });
   p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
-  confere("chave sem renovação própria não serve de reserva", placar(p) === "2,1,0,1" && !m.reserva.has("sem-rt"), p);
+  confere("chave sem renovação própria não serve de reserva", placar(p) === "2,1,0,1,0" && !m.reserva.has("sem-rt"), p);
   mundo({ contas: ["a", "b"], recusaConta: { a: [429, "Too many requests"], b: [502, "Bad gateway"] } });
   guardar("a", HORA); guardar("b", HORA);
   p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
-  confere("limite de pedidos e erro do CRM são falha, e a chave da conta não é gasta por isso", placar(p) === "2,0,0,2" && m.renovadas.length === 0, p);
+  confere("limite de pedidos e erro do CRM são falha, e a chave da conta não é gasta por isso", placar(p) === "2,0,0,2,2" && m.renovadas.length === 0, p);
   mundo({ contas: ["a", "b"], recusaConta: { a: [401, "The token is not authorized for this scope"] } });
   guardar("a", HORA);
   p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
-  confere("401 que é só daquela conta não condena a chave da agência", placar(p) === "2,1,1,0" && m.renovadas.length === 0, p);
+  confere("401 que é só daquela conta não condena a chave da agência", placar(p) === "2,1,1,0,0" && m.renovadas.length === 0, p);
   mundo({ contas: Array.from({ length: 40 }, (_, i) => `n${i}`), demoraMs: 15 });
   p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
   confere("no máximo 5 pedidos ao CRM por vez", m.pico === 5 && p.novas === 40, [m.pico, p]);
   mundo({ contas: Array.from({ length: 40 }, (_, i) => `n${i}`), demoraMs: 30 });
   p = await cuidarDaReserva(CO, m.agencia.access_token, prazo(70));
-  confere("para no prazo", p.novas >= 5 && p.novas <= 20, p);
+  confere("para no prazo, e as que não deu tempo de ver contam como falha", p.novas >= 5 && p.novas <= 20 && p.falhas === 40 - p.novas, p);
   RITMO.cicloMs = 50;
   mundo({ contas: Array.from({ length: 15 }, (_, i) => `n${i}`) });
   const t0 = Date.now();
   await cuidarDaReserva(CO, m.agencia.access_token, prazo());
   confere("e no ritmo: 15 contas, 5 por vez, são 3 ciclos", Date.now() - t0 >= 145, Date.now() - t0);
   RITMO.cicloMs = 1;
+  mundo({ contas: ["a", "b", "c", "d"] });
+  guardar("a", 10 * HORA); guardar("b", 2 * HORA); guardar("c", 5 * HORA);
+  RITMO.aoMesmoTempo = 1;
+  await cuidarDaReserva(CO, m.agencia.access_token, prazo());
+  confere("primeiro as que vencem antes", m.pedidas.join() === "d,b,c,a", m.pedidas);
+  RITMO.aoMesmoTempo = 5;
+  mundo({ contas: ["a", "b"], listaFora: 1 });
+  p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
+  confere("o banco recusou a lista uma vez: lê de novo", placar(p) === "2,2,0,0,0", p);
+  mundo({ contas: ["a", "b", "c"], agenciaViva: false });
+  p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
+  confere("recusada logo no primeiro enchimento: as três são falha, não falta de acesso", placar(p) === "3,0,0,3,0", p);
 
   console.log("=== a chave da agência morreu: cada conta se renova ===");
+  mundo({ contas: ["a", "b"] });
+  p = await cuidarDaReserva(CO, null, prazo());
+  confere("e a reserva nunca encheu: é falha de todas", placar(p) === "2,0,0,2,0", p);
   mundo({ contas: ["a", "b", "nunca-teve"], agenciaViva: false, renovacaoViva: false });
   const a = guardar("a", 13 * HORA);
   const b = guardar("b", 20 * HORA);
   p = await cuidarDaReserva(CO, null, prazo());
   confere("troca a que está no prazo, guarda o par novo e a validade nova", m.reserva.get("a")!.refresh_token === `${a.refresh_token}+` && m.reserva.get("a")!.access_token === `renovada-${a.refresh_token}` && Date.parse(m.reserva.get("a")!.expires_at) > Date.now() + 23 * HORA, m.reserva.get("a"));
-  confere("deixa a recente em paz, e quem nunca teve não é falha", m.reserva.get("b") === b && placar(p) === "3,1,1,0", p);
+  confere("deixa a recente em paz, e quem nunca teve não é falha", m.reserva.get("b") === b && placar(p) === "3,1,1,0,0", p);
   confere("nem pergunta à chave da agência", m.pedidas.length === 0);
   guardar("a", -5 * HORA);
-  confere("mesmo já vencida ela se renova", placar(await cuidarDaReserva(CO, null, prazo())) === "3,1,1,0");
+  confere("mesmo já vencida ela se renova", placar(await cuidarDaReserva(CO, null, prazo())) === "3,1,1,0,0");
   mundo({ contas: ["a", "b", "c", "d", "e", "f"], agenciaViva: false });
   for (const c of m.contas) guardar(c, HORA);
   p = await cuidarDaReserva(CO, m.agencia.access_token, prazo());
   confere("dentro da validade, mas recusada: as contas também se renovam, e as seguintes nem perguntam", p.novas === 6 && m.pedidas.length === 5, [p, m.pedidas]);
 
+  mundo({ contas: ["a", "parada"], inativas: new Set(["parada"]) });
+  guardar("a", HORA); guardar("parada", HORA);
+  p = await cuidarDaReserva(CO, null, prazo());
+  confere("conta que o CRM diz que não está ativa não é falha", placar(p) === "2,1,1,0,0", p);
+
   console.log("=== a renovação é de uso único ===");
   mundo({ contas: ["a"], gravarReservaFora: true });
   const x = guardar("a", HORA);
   p = await cuidarDaReserva(CO, null, prazo());
-  confere("o banco não grava: nem troca", placar(p) === "1,0,0,1" && m.rtValidos.has(x.refresh_token), p);
+  confere("o banco não grava: nem troca", placar(p) === "1,0,0,1,1" && m.rtValidos.has(x.refresh_token), p);
   mundo({ contas: ["a"] });
   const y = guardar("a", HORA);
   m.aoRenovarConta = () => { m.gravarReservaFora = true; setTimeout(() => { m.gravarReservaFora = false; }, 60); };
   p = await cuidarDaReserva(CO, null, prazo());
-  confere("o banco caiu logo depois da troca: insiste até gravar", placar(p) === "1,1,0,0" && m.reserva.get("a")!.refresh_token === `${y.refresh_token}+`, [p, m.reserva.get("a")]);
+  confere("o banco caiu logo depois da troca: insiste até gravar", placar(p) === "1,1,0,0,0" && m.reserva.get("a")!.refresh_token === `${y.refresh_token}+`, [p, m.reserva.get("a")]);
   mundo({ contas: ["a"], respostasPerdidas: 1 });
   const z = guardar("a", HORA);
   p = await cuidarDaReserva(CO, null, prazo());
-  confere("a resposta se perdeu no caminho: repete e recebe o mesmo par", placar(p) === "1,1,0,0" && m.reserva.get("a")!.refresh_token === `${z.refresh_token}+`, p);
+  confere("a resposta se perdeu no caminho: repete e recebe o mesmo par", placar(p) === "1,1,0,0,0" && m.reserva.get("a")!.refresh_token === `${z.refresh_token}+`, p);
   mundo({ contas: ["a", "b"] });
   const morta = guardar("a", HORA); guardar("b", HORA);
   m.rtValidos.delete(morta.refresh_token);
   p = await cuidarDaReserva(CO, null, prazo());
-  confere("uma morta de vez não derruba a outra, e fica como estava", placar(p) === "2,1,0,1" && m.reserva.get("a") === morta, p);
+  confere("uma morta de vez não derruba a outra, e fica como estava", placar(p) === "2,1,0,1,1" && m.reserva.get("a") === morta, p);
+  mundo({ contas: ["a", "b"] });
+  for (const c of m.contas) m.rtValidos.delete(guardar(c, c === "a" ? 12 * HORA : 14 * HORA).refresh_token);
+  p = await cuidarDaReserva(CO, null, prazo());
+  confere("falhou, mas ainda tem duas passagens pela frente: não está vencendo", placar(p) === "2,0,0,2,1", p);
+  const doze = Array.from({ length: 12 }, (_, i) => `n${i}`);
+  mundo({ contas: doze, semResposta: new Set(doze) });
+  for (const c of doze) guardar(c, HORA);
+  p = await cuidarDaReserva(CO, null, prazo());
+  confere("o CRM troca e a resposta nunca chega: para logo, e quem não foi tentado segue com a sua chave", m.tentadas.length <= 7 && doze.filter((c) => m.rtValidos.has(m.reserva.get(c)!.refresh_token)).length >= 5 && p.falhas === 12, [m.tentadas, p]);
+  mundo({ contas: doze, perdeEMorre: new Set(doze) });
+  for (const c of doze) guardar(c, HORA);
+  p = await cuidarDaReserva(CO, null, prazo());
+  confere("idem quando a repetição já ouve que a renovação foi usada", m.tentadas.length <= 7 && m.rtValidos.size >= 5 && p.falhas === 12, [m.tentadas, p]);
+  mundo({ contas: doze });
+  for (const c of doze) m.rtValidos.delete(guardar(c, HORA).refresh_token);
+  p = await cuidarDaReserva(CO, null, prazo());
+  confere("recusada é resposta: essas não param a passagem", m.tentadas.length === 12 && p.falhas === 12, [m.tentadas, p]);
+  RITMO.aoMesmoTempo = 1;
+  mundo({ contas: doze, semResposta: new Set(doze.filter((_, i) => i % 3 !== 2)) });
+  doze.forEach((c, i) => guardar(c, HORA + i * 60_000));
+  p = await cuidarDaReserva(CO, null, prazo());
+  confere("nem as que se perdem salteadas: só três seguidas", m.tentadas.length === 12 && placar(p) === "12,4,0,8,8", [m.tentadas, p]);
+  RITMO.aoMesmoTempo = 5;
 
   console.log("=== a rotina agendada ===");
   const chamar = async () => {
@@ -292,6 +354,17 @@ async function main() {
   await chamar();
   await folga();
   confere("três em vinte: avisa", naoEncheu() === 1, m.sinais.length);
+  confere("e o aviso leva o placar como erro, que vai também para o Sentry", m.sinais.some((x) => /"error":"reserva de contas: \{/.test(x)), m.sinais);
+  const vinte = Array.from({ length: 20 }, (_, i) => `n${i}`);
+  mundo({ contas: vinte, recusaConta: { n0: [502, "x"] } });
+  guardar("n0", 12 * HORA);
+  await chamar();
+  await folga();
+  confere("uma só, mas pela terceira vez seguida: avisa antes de ela parar", naoEncheu() === 1, m.sinais.length);
+  mundo({ contas: ["r1"], renovacaoViva: false, emudece: true });
+  guardar("r1", 13 * HORA);
+  r = await Promise.race([chamar(), new Promise<never>((_, cai) => setTimeout(cai, 3_000, new Error("a rota travou")))]);
+  confere("o banco emudeceu na leitura da chave da agência: a conta se renova por conta própria", m.renovadas.length === 1 && m.pedidas.length === 0, [r, m.renovadas]);
 
   console.log(`\n${ok} ok, ${falhas} falhas`);
   process.exit(falhas ? 1 : 0);

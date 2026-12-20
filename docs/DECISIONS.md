@@ -1842,7 +1842,10 @@ conta e mantém as permissões). A tabela `ghl_reserva_de_conta` guarda uma por 
    renovação da agência dado certo ou não**. Conta com menos de 19 h de chave pela frente ganha uma nova:
    - enquanto a chave da agência emite, com ela, sem gastar nada;
    - quando ela vence ou é recusada, com a renovação da própria conta. É de uso único: ensaia a gravação
-     antes de trocar e insiste nela depois, como no H143.
+     antes de trocar e insiste nela depois, como no H143. Três trocas seguidas sem resposta do CRM param a
+     passagem: ele pode ter trocado, e cada conta tentada a mais seria uma a ficar sem chave.
+
+   Vão primeiro as que vencem antes: com o CRM lento, quem fica para a próxima passagem é quem pode esperar.
 
    A rotina passa a cada 6 h no máximo, então a chave guardada tem sempre 18 h pela frente, e cada conta tem
    três chances de se renovar antes de ficar sem.
@@ -1853,7 +1856,9 @@ conta e mantém as permissões). A tabela `ghl_reserva_de_conta` guarda uma por 
    inativas). Assim quem tem mais de uma conta é atendido em todas, e gente nova no SparkBot é reconhecida.
    São 5 pedidos por segundo, 37 s no total, metade do limite do CRM (100 a cada 10 s).
 4. **Avisos.** Cada uso deixa um sinal no painel (um a cada 5 min): a chave da agência continua precisando de
-   conserto. Se mais de 10% das contas falharem ao encher, outro sinal.
+   conserto. Outro sinal se mais de 10% das contas falharem ao encher (as que não deu tempo de ver contam), ou
+   se uma só falhar já tendo perdido duas passagens. Esse vai também para o Sentry: se a causa for o banco, o
+   sinal gravado nele se perde.
 
 **O que não cobre:** o OS e o sync do Five Rings, que leem a chave da agência direto do projeto GHL Token, e o
 que usa a chave da agência sem passar por conta.
@@ -1866,6 +1871,11 @@ uma renovação que desse certo: com a autorização perdida, que é quando a re
 Trocava a chave a cada 20 h, então no pior momento todas já estavam vencidas. E renovava na hora do pedido: um
 CRM calado prendia o cliente por 53 s, e uma chave morta era tentada de novo a cada chamada.
 
-**Conferido:** `scripts/test-h144-reserva.ts` (39 verificações, mundo falso) e 40 proteções desligadas uma a uma,
-todas percebidas. Medido no CRM de verdade em 20/12: 182 pedidos, 123 chaves, todas com renovação própria e 24 h
-de validade.
+**Conferido:** `scripts/test-h144-reserva.ts` (52 verificações, mundo falso) e 57 proteções desligadas uma a uma,
+todas percebidas. Uma segunda revisão simulou três dias com os horários reais e a autorização perdida: 123 de 123
+contas atendidas em todas as horas. Medido no CRM de verdade em 20/12, com chaves avulsas e sem gravar nada: 182
+pedidos, 123 chaves com renovação própria e 24 h de validade; e as 123 se renovando por conta própria, no mesmo
+ritmo, em 25 s: 122 conseguiram (a que falhou é uma conta que o CRM emite e diz que não está ativa).
+
+**Como ler a rotina com a autorização perdida:** ela responde 500 em toda passagem, porque a renovação da agência
+falha. O estado da reserva está em `reserva[0]` na resposta e no log (`contas, novas, semAcesso, falhas, vencendo`).

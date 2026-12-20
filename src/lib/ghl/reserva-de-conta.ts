@@ -22,6 +22,13 @@ const LEITURA_MS = 3_000;
 const MARGEM_MS = 25 * 60_000;
 /** A chave vale 24 h e a rotina passa a cada 6 h, no máximo: se uma passagem falhar, sobram três. */
 const RENOVAR_COM_MS = 19 * 3_600_000;
+/** Com menos que isto a conta já perdeu duas passagens seguidas. */
+const VENCENDO_MS = 13 * 3_600_000;
+/**
+ * Trocas seguidas em que o CRM não chegou a responder. Ele pode ter trocado, e aí o par se perdeu: com
+ * três, a passagem para. Cada conta tentada a mais é uma que fica sem chave.
+ */
+const SEM_RESPOSTA_MAX = 3;
 /** O CRM aceita 100 pedidos a cada 10 s por agência, e o atendimento usa os mesmos. Aqui vão 50. */
 export const RITMO = { aoMesmoTempo: 5, cicloMs: 1_000 };
 
@@ -41,7 +48,10 @@ export interface PlacarDaReserva {
   novas: number;
   /** O CRM recusa a conta (pausada, apagada, sem o app), ou ela nunca teve chave guardada. */
   semAcesso: number;
+  /** Inclui as que não deu tempo de ver. */
   falhas: number;
+  /** Das que falharam, as que já tinham perdido duas passagens: sem conserto, param de ser atendidas. */
+  vencendo: number;
 }
 
 const limite = () => AbortSignal.timeout(PRAZOS.tentativaMs);
@@ -102,7 +112,7 @@ async function emitir(companyId: string, locationId: string, chaveDaAgencia: str
  * A conta renova a própria chave. A renovação é de uso único e o par novo só existe aqui até ser
  * gravado: ensaia a gravação antes de gastar a antiga, e insiste nela depois (a lição do H143).
  */
-async function renovarPelaPropria(companyId: string, r: Guardada): Promise<void> {
+async function renovarPelaPropria(companyId: string, r: Guardada, aoFicarSemResposta: () => void): Promise<void> {
   const { data, error } = await createAdminClient()
     .from(TABELA)
     .update({ company_id: companyId })
@@ -112,7 +122,11 @@ async function renovarPelaPropria(companyId: string, r: Guardada): Promise<void>
   if (error || !data?.length) throw new Error(`o banco não está gravando: ${error?.message ?? "a linha sumiu"}`);
   const guardar = (c: ChaveEmitida) =>
     insistir((sinal) => gravar(companyId, r.location_id, c, sinal), PRAZOS.depoisMs);
-  await guardar(await trocar(r.refresh_token, true, guardar, "Location"));
+  const par = await trocar(r.refresh_token, true, guardar, "Location").catch((e: Error) => {
+    if (!e.message.split(" | ").every((motivo) => /^refresh failed: 4\d\d/.test(motivo))) aoFicarSemResposta();
+    throw e;
+  });
+  await guardar(par);
 }
 
 /**
@@ -125,18 +139,25 @@ export async function cuidarDaReserva(
   ateMs: number,
 ): Promise<PlacarDaReserva> {
   const sb = createAdminClient();
-  const [todas, guardadas] = await Promise.all([
-    sb.from("locations").select("location_id").eq("company_id", companyId).abortSignal(limite()),
-    sb.from(TABELA).select("location_id, refresh_token, expires_at").eq("company_id", companyId).abortSignal(limite()),
-  ]);
-  const erro = todas.error ?? guardadas.error;
-  if (erro) throw new Error(`leitura da reserva falhou: ${erro.message}`);
+  const [todas, guardadas] = await insistir(async (sinal) => {
+    const lidas = await Promise.all([
+      sb.from("locations").select("location_id").eq("company_id", companyId).abortSignal(sinal),
+      sb.from(TABELA).select("location_id, refresh_token, expires_at").eq("company_id", companyId).abortSignal(sinal),
+    ]);
+    const erro = lidas[0].error ?? lidas[1].error;
+    if (erro) throw new Error(`leitura da reserva falhou: ${erro.message}`);
+    return lidas;
+  }, PRAZOS.antesMs);
   const reserva = new Map((guardadas.data as Guardada[]).map((r) => [r.location_id, r]));
   const contas = (todas.data as { location_id: string }[]).map((l) => l.location_id);
-  const fila = contas.filter((c) => resta(reserva.get(c)) <= RENOVAR_COM_MS);
-  const placar: PlacarDaReserva = { contas: contas.length, novas: 0, semAcesso: 0, falhas: 0 };
+  // Primeiro as que vencem antes: com o CRM lento, quem fica para depois é quem pode esperar.
+  const fila = contas
+    .filter((c) => resta(reserva.get(c)) <= RENOVAR_COM_MS)
+    .sort((a, b) => resta(reserva.get(a)) - resta(reserva.get(b)));
+  const placar: PlacarDaReserva = { contas: contas.length, novas: 0, semAcesso: 0, falhas: 0, vencendo: 0 };
 
   let agencia = chaveDaAgencia;
+  let semResposta = 0;
   const umaConta = async (conta: string): Promise<"novas" | "semAcesso" | "falhas"> => {
     try {
       if (agencia) {
@@ -153,23 +174,30 @@ export async function cuidarDaReserva(
         }
       }
       const r = reserva.get(conta);
-      if (!r) return "semAcesso";
-      await renovarPelaPropria(companyId, r);
+      // Sem linha e sem a agência não há o que fazer. É falha quando esta passagem deveria ter enchido.
+      if (!r) return chaveDaAgencia || reserva.size === 0 ? "falhas" : "semAcesso";
+      await renovarPelaPropria(companyId, r, () => semResposta++);
+      semResposta = 0;
       return "novas";
     } catch (e) {
-      console.warn(`[GHL] reserva da conta ${conta} não renovada: ${e instanceof Error ? e.message : e}`);
+      const motivo = e instanceof Error ? e.message : String(e);
+      if (/Location is not active/.test(motivo)) return "semAcesso"; // emite chave, mas não a renova
+      if (reserva.has(conta) && resta(reserva.get(conta)) < VENCENDO_MS) placar.vencendo++;
+      console.warn(`[GHL] reserva da conta ${conta} não renovada: ${motivo}`);
       return "falhas";
     }
   };
+  const proxima = () => (semResposta < SEM_RESPOSTA_MAX && Date.now() < ateMs ? fila.shift() : undefined);
 
   await Promise.all(
     Array.from({ length: RITMO.aoMesmoTempo }, async () => {
-      for (let conta = fila.shift(); conta && Date.now() < ateMs; conta = fila.shift()) {
+      for (let conta = proxima(); conta; conta = proxima()) {
         const ciclo = new Promise((r) => setTimeout(r, RITMO.cicloMs));
         placar[await umaConta(conta)]++;
         await ciclo;
       }
     }),
   );
+  placar.falhas += fila.length;
   return placar;
 }
