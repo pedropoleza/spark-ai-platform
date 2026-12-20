@@ -112,7 +112,7 @@ export function normalizarFala(t: string): string {
 }
 
 /** Tira "[media]", "[Áudio do contato, transcrito]" e parecidos: não são fala do lead. */
-function semMarcadores(t: string): string {
+export function semMarcadores(t: string): string {
   return String(t ?? "").replace(/\[[^\]\n]{0,200}\]/g, " ");
 }
 

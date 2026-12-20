@@ -24,7 +24,8 @@
 import { parseWeekdayPt } from "@/lib/account-assistant/weekday-guard";
 import { DATA_EXTENSO_SRC, diaEMes, mascararDatas, numeroDoMes } from "@/lib/queue/datas-lead";
 import { rotuloDoSlot } from "@/lib/queue/lead-day-guard";
-import type { FalaAnterior } from "@/lib/queue/escolha-de-horario";
+import { escolhaDoLead, ofertaNaMesa } from "@/lib/queue/escolha-curta";
+import { normalizarFala, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
 import { opcoesMaisProximas } from "@/lib/queue/quanto-antes";
 import { detectarFusoNoTexto, diferencaMinutos, horaFalada, horaEmIngles, horaMinutoNoFuso, mesmoFuso, siglaDoFuso } from "@/lib/queue/lead-timezone";
 
@@ -77,9 +78,9 @@ const RE_DIA = new RegExp(
   "giu",
 );
 
-// "às 3 da tarde" · "8 da noite" · "2 PM" · "2:30 PM" · "15h" · "15h30" · "15:30" · "meio-dia"
+// "às 3 da tarde" · "8 da noite" · "2 PM" · "2:30 PM" · "15h" · "15h30" · "15:30" · "8 e meia da manhã" · "meio-dia (e meia)"
 const RE_HORA =
-  /(?:(?<![\p{L}\d])[àa]s\s+)?\b(\d{1,2})(?:(?::(\d{2}))|h(\d{2})?(?![\p{L}\d]))?(?:\s*(am|pm|a\.m\.|p\.m\.|da\s+manh[ãa]|da\s+tarde|da\s+noite))?|\b(meio[-\s]dia)\b/giu;
+  /(?:(?<![\p{L}\d])[àa]s\s+)?\b(\d{1,2})(?:(?::(\d{2}))|h(\d{2})?(?![\p{L}\d]))?(\s+e\s+meia(?![\p{L}\d]))?(?:\s*(am|pm|a\.m\.|p\.m\.|da\s+manh[ãa]|da\s+tarde|da\s+noite))?|\b(meio[-\s]dia)\b(\s+e\s+meia(?![\p{L}\d]))?/giu;
 
 const RE_NEGACAO =
   /\b(n[ãa]o\s+(est[áa]|tenho|tem|temos|h[áa]|consigo|fica|d[áa]|vai\s+dar)|indispon[íi]ve|ocupad|lotad|j[áa]\s+(foi|est[áa]\s+(tomad|ocupad|preenchid))|sem\s+vaga|n[ãa]o\s+abriu)/iu;
@@ -124,6 +125,8 @@ export interface SlotOfferGuardResult {
   conferidas: number;
   /** ISO dos horários oferecidos que existem na agenda (para regras de período). */
   validas: string[];
+  /** Cada horário dito, na ordem da fala e sem repetir: ISO, ou null para o que não está na agenda. */
+  mencoes: Array<string | null>;
 }
 
 export function lerDias(frase: string): MencaoDia[] {
@@ -164,17 +167,17 @@ export function lerHoras(frase: string): MencaoHora[] {
   const re = new RegExp(RE_HORA.source, "giu");
   let m: RegExpExecArray | null;
   while ((m = re.exec(semDatas)) !== null) {
-    if (m[5]) {
-      out.push({ inicio: m.index, fim: m.index + m[0].length, leituras: [12], min: 0 });
+    if (m[6]) {
+      out.push({ inicio: m.index, fim: m.index + m[0].length, leituras: [12], min: m[7] ? 30 : 0 });
       continue;
     }
     const h = parseInt(m[1], 10);
-    const min = parseInt(m[2] ?? m[3] ?? "0", 10) || 0;
-    const marcador = (m[4] || "").toLowerCase();
+    const min = parseInt(m[2] ?? m[3] ?? (m[4] ? "30" : "0"), 10) || 0;
+    const marcador = (m[5] || "").toLowerCase();
     const temAs = /^[àa]s\s/i.test(m[0]);
     const temH = /\d{1,2}h/i.test(m[0]);
     // Número solto ("10 a 20 anos", "30 minutos") não é hora.
-    if (!marcador && !temAs && !m[2] && !temH) continue;
+    if (!marcador && !temAs && !m[2] && !m[4] && !temH) continue;
     if (isNaN(h) || h > 23 || min > 59) continue;
     let leituras: number[];
     if (/p\.?m|tarde|noite/.test(marcador)) leituras = [h < 12 ? h + 12 : h];
@@ -268,6 +271,7 @@ export function conferirOfertasDeHorario(
   const correcoes: string[] = [];
   const invalidas: OfertaInvalida[] = [];
   const validas: string[] = [];
+  const mencoes: Array<string | null> = [];
   let conferidas = 0;
 
   const messages = bolhas.map((bolha, bi) => {
@@ -299,11 +303,18 @@ export function conferirOfertasDeHorario(
         if (RE_NEGACAO.test(depois.slice(0, 48)) || /\bn[ãa]o\s+(tenho|temos|tem|h[áa])\b[^.!?]*$/iu.test(antes)) continue;
         const fusoTexto = fusoDoRotulo(depois, fusoLead) ?? fusoLista;
         conferidas++;
+        // "às 4 no seu horário (5 PM ET)": a hora do parêntese é a mesma, dita no outro fuso.
+        const repete = h !== horas[0] && /\(\s*$/.test(f.txt.slice(0, h.inicio));
+        const anotar = (iso: string | null) => {
+          if (repete && mencoes.length > 0) mencoes[mencoes.length - 1] ??= iso;
+          else if (!iso || !mencoes.includes(iso)) mencoes.push(iso);
+        };
 
         const candData = dia.data ? resolverData(dia.data, hoje) : null;
         const isoData = candData ? existe(idx, candData, h.leituras, h.min, fusoTexto, fusoLista, agora) : null;
         if (isoData) {
           validas.push(isoData);
+          anotar(isoData);
           continue;
         }
         const candSemana =
@@ -318,6 +329,7 @@ export function conferirOfertasDeHorario(
 
         if (!dia.data && (okSemana || okRel)) {
           validas.push((isoSemana || isoRel)!);
+          anotar(isoSemana || isoRel);
           continue;
         }
         // H128 (caso real 21/11/2026): a lead disse "essa semana não posso", o modelo ofereceu
@@ -331,8 +343,10 @@ export function conferirOfertasDeHorario(
           trocas.push({ ini: f.ini + dia.dataInicio, fim: f.ini + dia.dataFim, novo });
           correcoes.push(`data "${f.txt.slice(dia.dataInicio, dia.dataFim)}" → "${novo}" (o dia da semana dito existe na agenda com essa hora)`);
           if (isoSemana) validas.push(isoSemana);
+          anotar(isoSemana);
           continue;
         }
+        anotar(null);
         invalidas.push({ bolha: bi, trecho: f.txt.slice(Math.min(dia.inicio, h.inicio), Math.max(dia.fim, h.fim)).trim() });
       }
     }
@@ -346,7 +360,7 @@ export function conferirOfertasDeHorario(
     return texto;
   });
 
-  return { messages, correcoes, invalidas, conferidas, validas };
+  return { messages, correcoes, invalidas, conferidas, validas, mencoes };
 }
 
 /**
@@ -450,18 +464,18 @@ export function horariosJaOferecidos(
 }
 
 /**
- * Da nossa última oferta, os horários ainda livres, na ordem em que foram ditos; null = nenhuma
- * oferta nas falas (da mais nova para a mais velha).
+ * A nossa última oferta, na ordem em que foi dita (null no lugar do horário que já saiu da
+ * agenda), e em qual fala ela está, da mais nova (0) para a mais velha; null = nenhuma oferta.
  */
-export function ultimaOfertaLivre(
+export function ultimaOfertaDita(
   falas: readonly FalaAnterior[],
   slotsIso: readonly string[],
   fusoLista: string,
   opts: LeituraDasFalas = {},
-): string[] | null {
-  for (const f of falas) {
+): { opcoes: Array<string | null>; fala: number } | null {
+  for (const [fala, f] of falas.entries()) {
     const r = relerFala(f, slotsIso, fusoLista, opts, null);
-    if (r.conferidas > 0) return [...new Set(r.validas)];
+    if (r.conferidas > 0) return { opcoes: r.mencoes, fala };
   }
   return null;
 }
@@ -476,6 +490,11 @@ export interface QuantoAntes {
   ultimaOferta: string[] | null;
   /** ISO do que já oferecemos e ainda está livre. */
   jaOferecidos: readonly string[];
+  /**
+   * H142: o horário da nossa oferta que o lead acabou de escolher pela posição ou com um "pode
+   * ser". `iso` null = escolheu um que já saiu da agenda; null = não é uma escolha dessas.
+   */
+  escolha: { iso: string | null; falado: string } | null;
 }
 
 /**
@@ -493,14 +512,24 @@ export function montarQuantoAntes(p: {
   ler?: (texto: string) => string;
   /** Turno sem oferta nossa: reunião marcada, remarcação, lead viajando sem dizer até quando. */
   semOferta: boolean;
+  /** O que o lead escreveu neste turno, sem a mensagem citada (vazio em turno proativo). */
+  mensagem?: string;
+  /** A mensagem nossa que ele citou ao responder, se citou. */
+  citado?: string;
 }): QuantoAntes {
-  const base = { antecedenciaMin: p.antecedenciaMin, jaOferecidos: p.jaOferecidos };
-  const o = p.semOferta ? null : opcoesMaisProximas(p.slotsIso, p.fusoLead ?? p.fusoLista, { agora: p.agora, antecedenciaMin: p.antecedenciaMin });
-  if (!o) return { ...base, opcoes: [], ultimaOferta: null };
-  const novas = o.segunda ? [o.primeira, o.segunda] : [o.primeira];
-  const ultima = ultimaOfertaLivre(p.falas, p.slotsIso, p.fusoLista, { fusoLead: p.fusoLead, agora: p.agora, ler: p.ler });
+  const vazio = { antecedenciaMin: p.antecedenciaMin, jaOferecidos: p.jaOferecidos, opcoes: [], ultimaOferta: null, escolha: null };
+  if (p.semOferta) return vazio;
   const falar = (isos: readonly string[]) => isos.map((s) => falarHorario(s, p.fusoLista, p.fusoLead)).filter(Boolean);
-  return { ...base, opcoes: falar(novas), ultimaOferta: ultima && ultima.join() !== novas.join() ? falar(ultima) : null };
+  const dita = ultimaOfertaDita(p.falas, p.slotsIso, p.fusoLista, { fusoLead: p.fusoLead, agora: p.agora, ler: p.ler });
+  // Respondeu citando outra mensagem nossa: a posição é a daquela, e quem lê é o modelo.
+  const citouOutra = !!p.citado && !!dita && !normalizarFala(p.falas[dita.fala].texto).includes(normalizarFala(p.citado).slice(0, 40));
+  const escolhido = citouOutra ? null : escolhaDoLead(p.mensagem ?? "", ofertaNaMesa(dita, p.falas), p);
+  const escolha = escolhido && { iso: escolhido.iso, falado: escolhido.iso ? falarHorario(escolhido.iso, p.fusoLista, p.fusoLead) : "" };
+  const o = opcoesMaisProximas(p.slotsIso, p.fusoLead ?? p.fusoLista, { agora: p.agora, antecedenciaMin: p.antecedenciaMin });
+  if (!o) return { ...vazio, escolha };
+  const novas = o.segunda ? [o.primeira, o.segunda] : [o.primeira];
+  const livres = dita?.opcoes.filter((s): s is string => s !== null) ?? null;
+  return { ...vazio, opcoes: falar(novas), ultimaOferta: livres && livres.join() !== novas.join() ? falar(livres) : null, escolha };
 }
 
 export { horaFalada };

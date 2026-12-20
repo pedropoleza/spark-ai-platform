@@ -117,7 +117,7 @@ export interface PromptContext {
    */
   ausenciaLead?: { rotulo: string | null; semVolta: boolean } | null;
   /** H140: agente que oferece o quanto antes (as opções já escolhidas pelo código). */
-  quantoAntes?: Pick<QuantoAntes, "opcoes" | "antecedenciaMin" | "ultimaOferta"> | null;
+  quantoAntes?: Omit<QuantoAntes, "jaOferecidos"> | null;
   feedback?: FeedbackItem[];
   knowledgeBase?: KnowledgeBaseItem[];
   /**
@@ -695,18 +695,24 @@ Ao agendar com sucesso, defina conversation_status = "booked".${goldenRule}${fle
 
 /** Como escolher as opções da lista: as mais próximas (H140) ou 2 espaçadas (padrão). */
 function textoDeComoPropor(ctx: PromptContext): string {
-  const { opcoes = [], antecedenciaMin: min = 0, ultimaOferta = null } = ctx.quantoAntes ?? {};
+  const { opcoes = [], antecedenciaMin: min = 0, ultimaOferta = null, escolha = null } = ctx.quantoAntes ?? {};
+  // H142: com a oferta de novo na frente, o modelo lia "a primeira" e perguntava qual dos dois.
+  if (escolha?.iso) {
+    return `O LEAD ACABOU DE ESCOLHER, na sua última oferta: ${escolha.falado}. Esse horário está livre.
+Inclua a action book_appointment com start_time "${escolha.iso}" e confirme em 1 frase com o dia, a data e a hora. NÃO ofereça outro horário e NÃO pergunte de novo qual ele prefere nem se pode confirmar. Se ainda faltar um dado OBRIGATÓRIO para agendar, peça só esse dado, sem perguntar de horário.`;
+  }
+  const perdido = escolha ? "O horário que o lead ACABOU DE ESCOLHER já saiu da agenda: diga em 1 frase que esse acabou de ser preenchido e ofereça os de baixo, sem agendar neste turno.\n" : "";
   if (opcoes.length === 0) {
-    return `Ao PROPOR, ofereça 2 opções ESPAÇADAS da lista (datas OU horários diferentes) — nunca duas coladas tipo "11:30 ou 12:00". Se a lista só tiver 1 opção, ofereça 1 (não invente uma segunda).`;
+    return `${perdido}Ao PROPOR, ofereça 2 opções ESPAÇADAS da lista (datas OU horários diferentes) — nunca duas coladas tipo "11:30 ou 12:00". Se a lista só tiver 1 opção, ofereça 1 (não invente uma segunda).`;
   }
   const folga = min > 0 ? ` (a lista já começa ${min % 60 === 0 ? `${min / 60} hora${min === 60 ? "" : "s"}` : `${min} minutos`} depois de agora)` : "";
   // As opções mudam a cada meia hora: "a primeira" é a que ele leu, não a primeira de agora.
   const ultima =
-    ultimaOferta === null ? ""
+    ultimaOferta === null || perdido ? ""
     : ultimaOferta.length === 0
       ? "\nOs horários da SUA ÚLTIMA OFERTA já saíram da lista: se ele aceitar um deles, diga que esse já não dá e ofereça os de cima, sem agendar neste turno."
       : `\nDA SUA ÚLTIMA OFERTA ainda está livre: ${ultimaOferta.join("; ")}. Se ele aceitar ("a primeira", "às 2"), agende exatamente o que ele leu, não os de cima; se for um que já saiu da lista, diga que esse já não dá e ofereça os de cima.`;
-  return `REUNIÃO O QUANTO ANTES${folga}. Ao PROPOR, ofereça ${opcoes.length === 1 ? "esta, a única que a agenda tem" : "estas 2, as mais próximas da agenda, nesta ordem"}:
+  return `${perdido}REUNIÃO O QUANTO ANTES${folga}. Ao PROPOR, ofereça ${opcoes.length === 1 ? "esta, a única que a agenda tem" : "estas 2, as mais próximas da agenda, nesta ordem"}:
 ${opcoes.map((o, i) => `${i + 1}) ${o}`).join("\n")}${ultima}
 Só use outros horários da lista quando o lead já disse um dia, um período ou um limite ("depois das 7", "sábado", "semana que vem") ou não pode nestes: aí ofereça os 2 mais próximos DENTRO do que ele disse, com umas 2 horas entre um e outro quando der. Nunca pule para outro dia por conta própria.`;
 }

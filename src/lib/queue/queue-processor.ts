@@ -204,6 +204,7 @@ import { aplicarGuardasDeAgenda } from "@/lib/queue/agenda-guard";
 import { deDataAmericana, formatoDataDoAgente } from "@/lib/queue/data-americana";
 import { horarioLivreDoLead } from "@/lib/queue/horario-do-lead";
 import { agruparFalas } from "@/lib/queue/escolha-de-horario";
+import { falaDeHorario } from "@/lib/queue/escolha-curta";
 import { agendaComAusencia, falasDaConversa, type AgendaComAusencia } from "@/lib/queue/ausencia-io";
 import { tirarLinkRepetido } from "@/lib/queue/link-repeat-guard";
 import { tirarEcoDoInicio } from "@/lib/queue/eco-guard";
@@ -2999,6 +3000,8 @@ async function processGroup(
     }
   }
 
+  const falaDoLead = separarTextoDoLead(group.aggregatedBody || "");
+  const mensagemDoLead = group.syntheticTrigger ? "" : falaDoLead.proprio;
   // H140: as 2 opções mais próximas, prontas para o modelo. Fica de fora do turno que mexe em
   // reunião marcada e de quem viaja sem dizer até quando (ali a pergunta vem antes da oferta).
   const quantoAntes = quantoAntesLigado
@@ -3012,6 +3015,8 @@ async function processGroup(
         jaOferecidos,
         ler: lerFala,
         semOferta: !!modoRemarcacao || convState?.status === "booked" || (!!agendaAusencia?.semVolta && !agendaAusencia.rotulo),
+        mensagem: mensagemDoLead,
+        citado: falaDoLead.citado,
       })
     : null;
 
@@ -3229,8 +3234,9 @@ async function processGroup(
         ? [String(aiResult.response.message)]
         : [];
     const candTexto = bolhasCand.join("\n");
+    const repete = { combinandoHorario: !!quantoAntes?.escolha || falaDeHorario(mensagemDoLead) };
     if (candTexto.trim() && assistantPrior.length >= 2) {
-      const veredito = turnRepeatVerdict(candTexto, assistantPrior);
+      const veredito = turnRepeatVerdict(candTexto, assistantPrior, repete);
       if (veredito.repeated) {
         log("warn", `pergunta repetida ${veredito.occurrences}x na conversa — regenerando 1x`);
         const retryRepeat = await processWithAI({
@@ -3256,7 +3262,7 @@ async function processGroup(
                 : []
             : [];
         const retryOk =
-          retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior).repeated;
+          retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, repete).repeated;
         if (retryOk && retryRepeat.success && retryRepeat.response) {
           aiResult = retryRepeat;
           await supabase.from("execution_log").insert({
@@ -3269,7 +3275,7 @@ async function processGroup(
             success: true,
           });
         } else {
-          const strip = stripRepeatedAsks(bolhasCand, assistantPrior);
+          const strip = stripRepeatedAsks(bolhasCand, assistantPrior, repete);
           if (strip.stripped && strip.messages.length > 0) {
             aiResult.response.message = strip.messages;
             await supabase.from("execution_log").insert({
@@ -3298,7 +3304,6 @@ async function processGroup(
   // a oferta determinística), e o agendamento tem que cair no horário que o lead
   // disse no fuso DELE ("2 PM de Austin" não é 2 PM ET). Ver agenda-guard.ts.
   if (!aiResult.parse_failed) {
-    const falaDoLead = separarTextoDoLead(group.aggregatedBody || "");
     const historicoDoTurno =
       messagesSettled.status === "fulfilled" ? messagesSettled.value?.messages?.messages || [] : [];
     const guardaAgenda = await aplicarGuardasDeAgenda({
@@ -3306,7 +3311,7 @@ async function processGroup(
       slotsIso: offeredSlotsIso,
       fusoLista: locationTz,
       fusoLead: fusoLead?.tz ?? null,
-      mensagemDoLead: group.syntheticTrigger ? "" : falaDoLead.proprio,
+      mensagemDoLead,
       pularOferta: convState?.status === "booked" || !!modoRemarcacao,
       // H128: dias em que o lead disse que está fora (a lista já vem sem eles).
       ausencia:

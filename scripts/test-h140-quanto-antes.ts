@@ -6,7 +6,7 @@
 import { antecedenciaMinima, filtrarAntecedencia, ofereceQuantoAntes, opcoesMaisProximas } from "@/lib/queue/quanto-antes";
 import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, gravarFusoDoContato } from "@/lib/queue/fuso-do-contato";
 import { fusoDoEstado, fusoNaFalaDoLead, mesmoRelogioOAnoTodo } from "@/lib/queue/lead-timezone";
-import { horariosJaOferecidos, montarQuantoAntes, ofertaDeterministica, ultimaOfertaLivre } from "@/lib/queue/slot-offer-guard";
+import { horariosJaOferecidos, montarQuantoAntes, ofertaDeterministica, ultimaOfertaDita } from "@/lib/queue/slot-offer-guard";
 import { deDataAmericana, paraDataAmericana } from "@/lib/queue/data-americana";
 import { aplicarGuardasDeAgenda } from "@/lib/queue/agenda-guard";
 import { buildRuntimeContext, buildSystemPrompt } from "@/lib/ai/sales-prompt-builder";
@@ -155,7 +155,7 @@ async function main() {
     ok("sem oferta na conversa: nada a lembrar", volta(et("17", "12:10"), oferta("Oi! Em qual estado você mora?", et("17", "11:50"))).ultimaOferta === null);
     const conversa = [{ texto: "Boa pergunta! É sem custo.", em: et("17", "12:05").toISOString() }, ...oferta(duas, et("17", "11:50")), ...oferta("Tem quarta, 12/16, às 7 da noite ET.", et("16", "15:00"))];
     ok("vale a oferta mais nova, mesmo com outra fala no meio", volta(et("17", "12:10"), conversa).ultimaOferta?.[0].includes("às 2 da tarde") === true, volta(et("17", "12:10"), conversa));
-    ok("hora sem dia nenhum não vira 'última oferta'", ultimaOfertaLivre(oferta("Atendemos até às 9 da noite.", et("17", "11:50")), agendaDaBruna(et("17", "12:10")), ET, { agora: et("17", "12:10") }) === null);
+    ok("hora sem dia nenhum não vira 'última oferta'", ultimaOfertaDita(oferta("Atendemos até às 9 da noite.", et("17", "11:50")), agendaDaBruna(et("17", "12:10")), ET, { agora: et("17", "12:10") }) === null);
   }
   ok("12/05 é 5 de dezembro", deDataAmericana("hoje, 12/05, às 2 da tarde") === "hoje, 5 de dezembro, às 2 da tarde", deDataAmericana("hoje, 12/05, às 2 da tarde"));
   ok("data com ano, 24/7 e 17/12 ficam", deDataAmericana("em 12/17/2026, 24/7, dia 17/12") === "em 12/17/2026, 24/7, dia 17/12", deDataAmericana("em 12/17/2026, 24/7, dia 17/12"));

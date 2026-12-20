@@ -347,8 +347,9 @@ export interface HorarioCitado {
   trecho: string;
 }
 
+// Grupos: 1 hora · 2 minuto · 3 e 5 "e meia", antes ou depois do 4 ("8 e meia da noite", "8 horas e meia").
 const RE_HORA_LEAD =
-  /(?:(?<![\p{L}\d])[àa]s\s+)?\b(\d{1,2})(?:[:h](\d{2}))?\s*(am|pm|a\.m\.|p\.m\.|h(?![\p{L}\d])|horas?(?![\p{L}])|da\s+manh[ãa]|da\s+tarde|da\s+noite)?/giu;
+  /(?:(?<![\p{L}\d])[àa]s\s+)?\b(\d{1,2})(?:[:h](\d{2}))?(\s+e\s+meia(?![\p{L}\d]))?\s*(am|pm|a\.m\.|p\.m\.|h(?![\p{L}\d])|horas?(?![\p{L}])|da\s+manh[ãa]|da\s+tarde|da\s+noite)?(\s+e\s+meia(?![\p{L}\d]))?/giu;
 
 function leiturasDaHora(h: number, marcador: string | undefined): number[] {
   const m = (marcador || "").toLowerCase();
@@ -366,10 +367,10 @@ export function horariosCitados(texto: string | null | undefined): Array<{ h: nu
   let m: RegExpExecArray | null;
   while ((m = re.exec(semDatas)) !== null) {
     const h = parseInt(m[1], 10);
-    const min = m[2] ? parseInt(m[2], 10) : 0;
-    const marcador = m[3];
+    const min = m[2] ? parseInt(m[2], 10) : m[3] || m[5] ? 30 : 0;
+    const marcador = m[4];
     const temAs = /^[àa]s\s/i.test(m[0].trim());
-    if (!marcador && !temAs && !m[2]) continue;
+    if (!marcador && !temAs && !m[2] && !m[3]) continue;
     if (isNaN(h) || h > 23 || min > 59) continue;
     out.push({ h, min, leituras: leiturasDaHora(h, marcador), trecho: m[0].trim() });
   }
@@ -392,11 +393,11 @@ export function horarioCitadoComFuso(texto: string | null | undefined): HorarioC
   let m: RegExpExecArray | null;
   while ((m = re.exec(semDatas)) !== null) {
     const h = parseInt(m[1], 10);
-    const min = m[2] ? parseInt(m[2], 10) : 0;
-    const marcador = m[3];
+    const min = m[2] ? parseInt(m[2], 10) : m[3] || m[5] ? 30 : 0;
+    const marcador = m[4];
     const temAs = /^[àa]s\s/i.test(m[0].trim());
     // Número solto ("tenho 56 anos", "2 filhos") não é hora: exige marcador ou "às".
-    if (!marcador && !temAs && !m[2]) continue;
+    if (!marcador && !temAs && !m[2] && !m[3]) continue;
     if (isNaN(h) || h > 23 || min > 59) continue;
     return { h, min, leituras: leiturasDaHora(h, marcador), fuso, trecho: m[0].trim() };
   }

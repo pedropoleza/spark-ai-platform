@@ -208,9 +208,12 @@ async function main() {
     novo({ dito: { state: "Texas" } }); saiu("2026-12-17T11:50:00-05:00", ...bolhas);
     const b = await turno("2026-12-17T12:25:00-05:00", "a primeira", marca("2026-12-17T14:00:00-05:00"));
     t(`o horário que oferecemos é aceito: ${nome}`, !!b.inicio?.startsWith("2026-12-17T14:00"), { inicio: b.inicio, dia: doDia(b.prompt), erros: b.erros });
-    t("e o modelo lê a última oferta, porque as mais próximas já são outras", b.prompt.includes("1) quinta-feira, 17 de dezembro, às 1:30 da tarde no seu horário (2:30 PM ET)") && b.prompt.includes("DA SUA ÚLTIMA OFERTA ainda está livre: quinta-feira, 17 de dezembro, às 1 da tarde no seu horário (2 PM ET); quinta-feira, 17 de dezembro, às 6 da noite no seu horário (7 PM ET)"), b.prompt.match(/REUNIÃO O QUANTO ANTES[\s\S]{0,700}/)?.[0]);
+    t("e o modelo lê o horário escolhido, e não as duas de agora", b.prompt.includes("O LEAD ACABOU DE ESCOLHER, na sua última oferta: quinta-feira, 17 de dezembro, às 1 da tarde no seu horário (2 PM ET)") && !b.prompt.includes("QUANTO ANTES"), b.prompt.match(/O LEAD ACABOU[\s\S]{0,700}/)?.[0]);
     t("o fuso é gravado ANTES do agendamento", b.fuso >= 0 && b.fuso < b.agendou, passos.map((s) => `${s.m} ${s.p}`));
   }
+  novo({ dito: { state: "Texas" } }); saiu("2026-12-17T11:50:00-05:00", ...ofertas[0][1]);
+  const b1 = await turno("2026-12-17T12:25:00-05:00", "pode ser a de 1 da tarde", marca("2026-12-17T14:00:00-05:00"));
+  t("respondeu com a hora: o modelo lê a última oferta, porque as mais próximas já são outras", b1.prompt.includes("1) quinta-feira, 17 de dezembro, às 1:30 da tarde no seu horário (2:30 PM ET)") && b1.prompt.includes("DA SUA ÚLTIMA OFERTA ainda está livre: quinta-feira, 17 de dezembro, às 1 da tarde no seu horário (2 PM ET); quinta-feira, 17 de dezembro, às 6 da noite no seu horário (7 PM ET)"), b1.prompt.match(/REUNIÃO O QUANTO ANTES[\s\S]{0,700}/)?.[0]);
   novo({ dito: { state: "Florida" } });
   const b2 = await turno("2026-12-17T12:25:00-05:00", "pode ser 1:30 da tarde ET?", marca("2026-12-17T13:30:00-05:00"));
   t("horário a menos de 2 horas que ninguém ofereceu não é marcado", b2.agendou === -1, { inicio: b2.inicio });
@@ -282,8 +285,21 @@ async function main() {
   const i3 = await turno("2026-12-17T11:50:00-05:00", "ok, obrigada", {});
   t("conversa já agendada não recebe as 2 opções", i3.chamadas === 0 || !i3.prompt.includes("QUANTO ANTES"), i3.prompt.match(/REUNIÃO O QUANTO ANTES[\s\S]{0,200}/)?.[0]);
 
-  console.log("\n7) O laboratório mostra a mesma agenda da produção");
-  const linhas = (prompt: string) => prompt.split("\n").filter((l) => /^(Data\/hora agora|Agora no timezone|REUNIÃO O QUANTO|Ao PROPOR|\d\) |DA SUA ÚLTIMA|Os horários da SUA|Só use outros|O lead está em|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, |### .*(HORÁRIOS|AGENDA|FUSO DO LEAD|FORA|VIAJANDO))/.test(l));
+  console.log("\n7) \"A primeira\" sai marcada (H142)");
+  const pergunta = { message: ["Perfeito! Qual dos dois fica melhor para você?"] };
+  const escolheu = async (ia: Linha | Linha[], config?: Linha) => {
+    novo({ dito: { state: "Texas" } }); saiu("2026-12-17T11:50:00-05:00", ...ofertas[0][1]);
+    return turno("2026-12-17T12:05:00-05:00", "a primeira", ia, config ? { config } : {});
+  };
+  const j1 = await escolheu([pergunta, marca("2026-12-17T14:00:00-05:00")]);
+  t("a IA perguntou de novo qual dos dois: refaz e agenda o escolhido", j1.chamadas === 2 && contexto(aoModelo[1]).includes("JÁ ESCOLHEU: quinta-feira, 17 de dezembro, às 1 da tarde no seu horário (2 PM ET)") && !!j1.inicio?.startsWith("2026-12-17T14:00") && !j1.enviadas.join().includes("Qual dos dois"), { chamadas: j1.chamadas, inicio: j1.inicio, enviadas: j1.enviadas });
+  const j2 = await escolheu(pergunta);
+  t("insistiu: agenda assim mesmo e confirma ao lead", !!j2.inicio?.startsWith("2026-12-17T14:00") && j2.enviadas.join() === "Combinado! Ficou marcado para hoje, 12/17, às 1 da tarde no seu horário (2 PM ET).", { inicio: j2.inicio, enviadas: j2.enviadas });
+  const j3 = await escolheu(pergunta, {});
+  t("agente sem a opção ligada: nada muda", j3.agendou === -1 && !j3.prompt.includes("ACABOU DE ESCOLHER") && j3.enviadas.join().includes("Qual dos dois"), { inicio: j3.inicio, enviadas: j3.enviadas });
+
+  console.log("\n8) O laboratório mostra a mesma agenda da produção");
+  const linhas = (prompt: string) => prompt.split("\n").filter((l) => /^(Data\/hora agora|Agora no timezone|REUNIÃO O QUANTO|Ao PROPOR|\d\) |DA SUA ÚLTIMA|Os horários da SUA|O LEAD ACABOU|Inclua a action|O horário que o lead|Só use outros|O lead está em|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, |### .*(HORÁRIOS|AGENDA|FUSO DO LEAD|FORA|VIAJANDO))/.test(l));
   const noLab = async (texto: string, override?: Linha) => {
     aoModelo = []; respostas = [monta({})];
     const { r, erros } = await calado(async () => (await laboratorio(new NextRequest("http://lab.local/api/agents/test", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ agent_id: BRUNA, message: texto, session_id: "s1", contact_id: C, config_override: override }) }))).json());
@@ -297,6 +313,8 @@ async function main() {
     ["formulário MT (Mato Grosso)", { contato: { state: "MT" } }, null, "ok"],
     ["contato em CT, Flórida", { contato: { timezone: CT }, dito: { state: "Florida" } }, null, "ok"],
     ["horário já oferecido", { dito: { state: "Florida" } }, OFERTA, "às 2"],
+    ["o lead escolheu a primeira", { dito: { state: "Florida" } }, OFERTA, "a primeira"],
+    ["escolheu uma que já saiu da agenda", { dito: { state: "Florida" } }, OFERTA, "a primeira", dia("2026-12-17", ["15:00", "18:00"])],
     ["lead viajando, volta amanhã", { dito: { state: "Florida" } }, null, "to viajando, volto amanhã"],
     ["a antecedência esvazia a lista", { dito: { state: "Florida" } }, null, "quero marcar", dia("2026-12-17", ["13:00", "13:30"])],
   ];

@@ -19,6 +19,8 @@
  * (regenerar 1x com proibição explícita; repetiu de novo → cancela o toque).
  */
 
+import { perguntaDeHorario } from "@/lib/queue/escolha-curta";
+
 const STOPWORDS = new Set(
   (
     "a o as os de do da dos das em no na nos nas um uma que e ou é eh você voce vc " +
@@ -260,6 +262,16 @@ export interface TurnRepeatVerdict extends RepeatVerdict {
   occurrences?: number;
 }
 
+export interface TurnRepeatOpts {
+  lookback?: number;
+  maxPriorTurnsWithAsk?: number;
+  /**
+   * H142: o lead está combinando o horário neste turno, e cada oferta nova responde a ele. Sem
+   * isto a guarda cortava a 3ª oferta: "sexta é um bom dia" recebeu só "Qual fica melhor pra vc?".
+   */
+  combinandoHorario?: boolean;
+}
+
 /**
  * O texto candidato do TURNO repete um pedido que a IA já fez em ≥2 turnos
  * anteriores (dentro do lookback)? 3ª ocorrência = repetido.
@@ -267,12 +279,12 @@ export interface TurnRepeatVerdict extends RepeatVerdict {
 export function turnRepeatVerdict(
   candidate: string,
   priorAssistantTexts: string[],
-  opts: { lookback?: number; maxPriorTurnsWithAsk?: number } = {},
+  opts: TurnRepeatOpts = {},
 ): TurnRepeatVerdict {
   const lookback = opts.lookback ?? 6;
   const maxPrior = opts.maxPriorTurnsWithAsk ?? 2;
   const prior = priorAssistantTexts.slice(-lookback);
-  const candAsks = extractAsks(candidate);
+  const candAsks = extractAsks(candidate).filter((a) => !(opts.combinandoHorario && perguntaDeHorario(a)));
   if (candAsks.length === 0 || prior.length < maxPrior) return { repeated: false };
 
   for (const ask of candAsks) {
@@ -302,7 +314,7 @@ export function turnRepeatVerdict(
 export function stripRepeatedAsks(
   bubbles: string[],
   priorAssistantTexts: string[],
-  opts: { lookback?: number; maxPriorTurnsWithAsk?: number } = {},
+  opts: TurnRepeatOpts = {},
 ): { messages: string[]; stripped: boolean } {
   let stripped = false;
   const messages = bubbles

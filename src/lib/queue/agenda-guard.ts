@@ -20,11 +20,15 @@
  *    agenda mexida quando ELE escolheu o horário novo (escolha-de-horario.ts). Sem
  *    escolha a ação sai do turno; se o texto afirma a mudança, refaz 1 vez e, se
  *    insistir, vira pergunta.
+ * 5. Escolha ignorada (H142): quem respondeu "a primeira" à nossa oferta já escolheu
+ *    (escolha-curta.ts). Se o turno pergunta de novo ou marca outro horário, refaz 1
+ *    vez e, se insistir, agenda o que ele escolheu.
  */
 
 import type { AIResponse, AIAction } from "@/types/ai";
 import { datasOferecidasNaAusencia, type Ausencia } from "@/lib/queue/ausencia-lead";
 import { conferirConversaoDeFuso } from "@/lib/queue/conversao-fuso-guard";
+import { perguntaDeHorario, perguntasDe } from "@/lib/queue/escolha-curta";
 import { falaDeRecusa, leadEscolheuHorario, relogioDaConta, relogioNoFuso, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
 import { lerDatas } from "@/lib/queue/datas-lead";
 import { conferirOfertasDeHorario, lerDias, lerHoras, ofertaDeterministica, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
@@ -57,7 +61,7 @@ export interface AgendaGuardInput {
   pularOferta: boolean;
   preferirTardeNoite?: boolean;
   /** H140: o agente oferece as opções mais próximas. */
-  quantoAntes?: Pick<QuantoAntes, "antecedenciaMin" | "jaOferecidos"> | null;
+  quantoAntes?: Pick<QuantoAntes, "antecedenciaMin" | "jaOferecidos" | "escolha"> | null;
   agora?: Date;
   /**
    * H129: reunião FUTURA do lead, a que uma ação de agenda moveria. Só é consultada
@@ -121,6 +125,8 @@ interface Diagnostico {
    * agente de tarde/noite, antes das 9h para o agente do quanto antes (H140).
    */
   manhaDoLead: string[];
+  /** Horários do texto que existem na agenda. */
+  validas: string[];
 }
 
 /**
@@ -179,6 +185,7 @@ function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
   let correcoes: string[] = [];
   let invalidas: Array<{ bolha: number; trecho: string }> = [];
   let manhaDoLead: string[] = [];
+  let validas: string[] = [];
   const agendando = acoesDeAgenda(r).length > 0;
   if (input.slotsIso !== undefined && (!input.pularOferta || agendando)) {
     const g = conferirOfertasDeHorario(msgs, input.slotsIso, input.fusoLista, {
@@ -188,6 +195,7 @@ function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
     messages = g.messages;
     correcoes = g.correcoes;
     invalidas = g.invalidas;
+    validas = g.validas;
     if (input.ausencia) {
       for (const x of datasOferecidasNaAusencia(messages, input.ausencia.ausencias, input.ausencia.tz, input.agora ?? new Date())) {
         if (!invalidas.some((i) => i.bolha === x.bolha && i.trecho.includes(x.trecho))) invalidas.push(x);
@@ -201,7 +209,7 @@ function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
     }
     if (input.quantoAntes && input.fusoLead && !agendando) manhaDoLead = cedoDemais(g.validas, input, input.fusoLead);
   }
-  return { messages, conversoes: fuso.correcoes, correcoes, invalidas, fusoErrado: fusoDoAgendamento(r, input), manhaDoLead };
+  return { messages, conversoes: fuso.correcoes, correcoes, invalidas, fusoErrado: fusoDoAgendamento(r, input), manhaDoLead, validas };
 }
 
 /** A hora que o lead disse, no fuso dele, convertida para o fuso da lista. */
@@ -220,9 +228,9 @@ interface MoverSemEscolha {
   reuniaoIso: string;
 }
 
-/** O horário que seria gravado é o da reunião que já existe? (o offset do modelo não vale, H66) */
-function mesmoHorarioDaReuniao(startIso: string, reuniaoIso: string, input: AgendaGuardInput): boolean {
-  const instante = Date.parse(reuniaoIso);
+/** O horário que seria gravado é este? (o offset do modelo não vale, H66) */
+function mesmoHorario(startIso: string, outroIso: string, input: AgendaGuardInput): boolean {
+  const instante = Date.parse(outroIso);
   if (isNaN(instante)) return false;
   if (Math.abs(Date.parse(startIso) - instante) < 60_000) return true;
   const a = relogioDaConta(startIso, input.fusoLista, input.slotsIso);
@@ -245,7 +253,7 @@ async function moverSemEscolha(
   if (!marcada) return null;
   const ruins = acoes.filter(
     (a) =>
-      !mesmoHorarioDaReuniao(a.start_time!, marcada.inicioIso, input) &&
+      !mesmoHorario(a.start_time!, marcada.inicioIso, input) &&
       !leadEscolheuHorario({
         mensagem: input.mensagemDoLead,
         citado: input.citadoPeloLead,
@@ -335,6 +343,20 @@ function perguntarNoLugar(bs: readonly string[], pergunta: string, r: ReuniaoDoL
   return out;
 }
 
+/**
+ * H142: o lead escolheu pela posição e o turno marcou ou citou outro horário, perguntou de novo ou
+ * só prometeu ("vou confirmar"). Pedir o dado que falta para agendar não é ignorar a escolha.
+ */
+function ignorouEscolha(r: AIResponse, d: Diagnostico, input: AgendaGuardInput): boolean {
+  const iso = input.quantoAntes?.escolha?.iso;
+  if (!iso || r.conversation_status === "disqualified" || r.conversation_status === "handed_off") return false;
+  const acoes = acoesDeAgenda(r);
+  const citados = [...acoes.map((a) => a.start_time!), ...d.validas];
+  if (d.invalidas.length > 0 || citados.some((x) => !mesmoHorario(x, iso, input))) return true;
+  const perguntas = bolhas(r).flatMap(perguntasDe);
+  return acoes.length === 0 && (perguntas.length === 0 || perguntas.some(perguntaDeHorario));
+}
+
 /** A oferta que o código faria neste turno, na preferência do agente. */
 function ofertaDoTurno(input: AgendaGuardInput): string | null {
   if ((input.slotsIso || []).length === 0) return null;
@@ -376,7 +398,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
   const rotulo = (iso: string) => `${rotuloDoSlot(iso, input.fusoLista) ?? iso} ${siglaDoFuso(input.fusoLista)}`;
   const recusou = falaDeRecusa(input.mensagemDoLead);
   let mover = await moverSemEscolha(resposta, input, reuniao);
-  const moverInicial = mover;
+  let moverInicial = mover;
   // Conversa agendada: o horário do texto só foi conferido porque havia ação. Se a ação
   // vai sair, quem trata o texto é esta guarda (senão sobra oferta nova para quem disse "ok").
   const semOfertaDaAcao = (d: Diagnostico): Diagnostico => (input.pularOferta ? { ...d, invalidas: [] } : d);
@@ -397,10 +419,18 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
     mover = null;
   }
 
+  const escolhido = input.quantoAntes?.escolha;
+  let ignorou = ignorouEscolha(resposta, diag, input);
+
   let regenerou = false;
-  if (diag.invalidas.length > 0 || diag.fusoErrado || diag.manhaDoLead.length > 0 || mover) {
+  if (diag.invalidas.length > 0 || diag.fusoErrado || diag.manhaDoLead.length > 0 || mover || ignorou) {
     const partes: string[] = [];
-    if (diag.manhaDoLead.length > 0 && diag.invalidas.length === 0) {
+    if (ignorou) {
+      partes.push(
+        `o lead JÁ ESCOLHEU: ${escolhido!.falado}. Esse horário está livre. Inclua a action book_appointment com start_time "${escolhido!.iso}" e confirme esse dia e essa hora em 1 frase. NÃO ofereça outro horário e NÃO pergunte de novo qual ele prefere nem se pode confirmar. Se faltar um dado OBRIGATÓRIO para agendar, peça só esse dado, sem perguntar de horário.`,
+      );
+    }
+    if (!ignorou && diag.manhaDoLead.length > 0 && diag.invalidas.length === 0) {
       const maisProximas = input.quantoAntes ? ofertaDoTurno(input) : null;
       partes.push(
         input.quantoAntes
@@ -408,7 +438,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
           : `você ofereceu horário de MANHÃ no horário do lead (${diag.manhaDoLead.length} opção ou opções). Ofereça 2 horários de TARDE ou NOITE no horário DELE (o que está entre parênteses na lista), sem pedir preferência.`,
       );
     }
-    if (diag.invalidas.length > 0) {
+    if (!ignorou && diag.invalidas.length > 0) {
       const semHorario = (input.slotsIso || []).length === 0;
       const citados = `"${diag.invalidas.map((i) => i.trecho).join('", "')}"`;
       const fora = input.ausencia
@@ -429,7 +459,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
         `o lead pediu "${f.trecho}" no fuso DELE (${f.origem}, ${siglaDoFuso(f.tzLead)}), que é ${horaEmIngles(c.h, c.min)} ${siglaDoFuso(input.fusoLista)}. O seu agendamento caiu em ${horaEmIngles(f.h, f.min)} ${siglaDoFuso(input.fusoLista)}, uma hora diferente. Agende ${horaEmIngles(c.h, c.min)} ${siglaDoFuso(input.fusoLista)} se estiver na lista; se não estiver, diga que esse horário não está livre e ofereça os mais próximos. Ao confirmar, fale no horário do lead com o ${siglaDoFuso(input.fusoLista)} entre parênteses.`,
       );
     }
-    if (mover) {
+    if (mover && !ignorou) {
       partes.push(
         `o lead tem reunião marcada para ${rotulo(mover.reuniaoIso)} e NÃO escolheu outro horário: quem escolheu ${mover.acoes.map((a) => rotulo(a.start_time!)).join(" e ")} foi você. NESTE turno NÃO mexa na agenda: sem reschedule_appointment, sem book_appointment, e sem dizer que remarcou, fechou, agendou ou confirmou. ${
           recusou
@@ -443,14 +473,28 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
       regenerou = true;
       const d2 = diagnosticar(nova, input);
       notas.push(
-        `refeito: ${diag.invalidas.length} oferta(s) inválida(s)${diag.fusoErrado ? " + fuso do agendamento" : ""}${diag.manhaDoLead.length ? (input.quantoAntes ? " + cedo demais no horário do lead" : " + manhã no horário do lead") : ""}${mover ? " + reunião movida sem o lead escolher" : ""}`,
+        `refeito: ${diag.invalidas.length} oferta(s) inválida(s)${diag.fusoErrado ? " + fuso do agendamento" : ""}${diag.manhaDoLead.length ? (input.quantoAntes ? " + cedo demais no horário do lead" : " + manhã no horário do lead") : ""}${mover ? " + reunião movida sem o lead escolher" : ""}${ignorou ? " + escolha do lead ignorada" : ""}`,
       );
       resposta = { ...nova, message: d2.messages };
       if (d2.conversoes.length > 0) notas.push(...d2.conversoes.map((c) => `fuso (refeito): ${c}`));
       if (d2.correcoes.length > 0) notas.push(...d2.correcoes.map((c) => `oferta (refeito): ${c}`));
       mover = await moverSemEscolha(resposta, input, reuniao);
       diag = mover ? semOfertaDaAcao(d2) : d2;
+      ignorou = ignorouEscolha(resposta, d2, input);
     }
+  }
+
+  // H142: insistiu. O lead já escolheu e o horário está livre: agenda esse.
+  if (ignorou) {
+    const doModelo = acoesDeAgenda(resposta);
+    const { calendar_id, title } = doModelo[0] ?? {};
+    const agendar: AIAction = { type: "book_appointment", start_time: escolhido!.iso!, calendar_id, title };
+    resposta.actions = [...(resposta.actions || []).filter((a) => !doModelo.includes(a)), agendar];
+    resposta.message = [`Combinado! Ficou marcado para ${escolhido!.falado}.`];
+    resposta.conversation_status = "booked";
+    diag = { ...diag, invalidas: [], fusoErrado: null };
+    mover = moverInicial = null;
+    notas.push("o lead já tinha escolhido: agendado o horário dele no lugar da nova pergunta");
   }
 
   // Fallback determinístico do que sobrou.

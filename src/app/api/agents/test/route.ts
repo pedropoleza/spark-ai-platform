@@ -8,6 +8,7 @@ import { formatAvailableSlots, filterSlotsToBusinessHours } from "@/lib/ai/slots
 import { extractSlotIsoList } from "@/lib/ai/slot-guard";
 import { aplicarGuardasDeAgenda } from "@/lib/queue/agenda-guard";
 import { agruparFalas } from "@/lib/queue/escolha-de-horario";
+import { falaDeHorario } from "@/lib/queue/escolha-curta";
 import { agendaComAusencia, juntarFalas, type AgendaComAusencia } from "@/lib/queue/ausencia-io";
 import { separarTextoDoLead } from "@/lib/queue/remarcacao-pos-handoff";
 import { tirarLinkRepetido } from "@/lib/queue/link-repeat-guard";
@@ -546,6 +547,7 @@ export async function POST(request: NextRequest) {
     return daSessao?.start_time ? { inicioIso: daSessao.start_time } : null;
   })();
 
+  const falaDoLeadTeste = separarTextoDoLead(message || "");
   // H140: as 2 opções mais próximas (paridade com o processor; aqui não existe turno de remarcação).
   const quantoAntesTeste = quantoAntesLigadoTeste
     ? montarQuantoAntes({
@@ -558,6 +560,8 @@ export async function POST(request: NextRequest) {
         jaOferecidos: jaOferecidosTeste,
         ler: lerFalaTeste,
         semOferta: !!reuniaoMarcadaTeste || (!!agendaAusenciaTeste?.semVolta && !agendaAusenciaTeste.rotulo),
+        mensagem: falaDoLeadTeste.proprio,
+        citado: falaDoLeadTeste.citado,
       })
     : null;
 
@@ -632,8 +636,9 @@ export async function POST(request: NextRequest) {
       : result.response.message
         ? [String(result.response.message)]
         : [];
+    const repete = { combinandoHorario: !!quantoAntesTeste?.escolha || falaDeHorario(falaDoLeadTeste.proprio) };
     if (bolhasCand.join("").trim() && assistantPrior.length >= 2) {
-      const veredito = turnRepeatVerdict(bolhasCand.join("\n"), assistantPrior);
+      const veredito = turnRepeatVerdict(bolhasCand.join("\n"), assistantPrior, repete);
       if (veredito.repeated) {
         const retryRepeat = await processWithAI({
           systemPrompt,
@@ -655,11 +660,11 @@ export async function POST(request: NextRequest) {
                 ? [String(retryRepeat.response.message)]
                 : []
             : [];
-        if (retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior).repeated && retryRepeat.response) {
+        if (retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, repete).repeated && retryRepeat.response) {
           result.response.message = retryRepeat.response.message;
           if (retryRepeat.response.actions) result.response.actions = retryRepeat.response.actions;
         } else {
-          const strip = stripRepeatedAsks(bolhasCand, assistantPrior);
+          const strip = stripRepeatedAsks(bolhasCand, assistantPrior, repete);
           if (strip.stripped && strip.messages.length > 0) result.response.message = strip.messages;
         }
       }
@@ -682,7 +687,7 @@ export async function POST(request: NextRequest) {
         agendaAusenciaTeste && agendaAusenciaTeste.ausencias.length > 0
           ? { ausencias: agendaAusenciaTeste.ausencias, tz: fusoLeadTeste?.tz ?? locationTz, rotulo: agendaAusenciaTeste.rotulo }
           : null,
-      citadoPeloLead: separarTextoDoLead(message || "").citado,
+      citadoPeloLead: falaDoLeadTeste.citado,
       falasAnteriores: agruparFalas(mensagensDaSessao),
       reuniaoMarcada: async () => reuniaoMarcadaTeste,
       preferirTardeNoite: (config as { preferred_time_slot?: string | null }).preferred_time_slot === "afternoon_evening",
@@ -861,6 +866,7 @@ export async function POST(request: NextRequest) {
     // H140: as opções que o código sugeriu, o que sobrou da última oferta e o fuso que iria para o contato.
     quanto_antes: quantoAntesTeste?.opcoes ?? null,
     ultima_oferta: quantoAntesTeste?.ultimaOferta ?? null,
+    escolha: quantoAntesTeste?.escolha ?? null,
     fuso_no_contato: fusoNoContato,
     model_used: result.model_used ?? null,
   });
