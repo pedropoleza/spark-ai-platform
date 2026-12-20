@@ -1781,18 +1781,20 @@ emergência:
    dela que se parte. Par com menos de 1 min é de outra instância que acabou de renovar: usa o dela.
 2. **Ensaia a gravação** no banco principal: regrava o carimbo da linha com o próprio valor. Não leu
    ou não gravou em 15 s? **Não troca.** A chave atual vale até 24 h e há cinco renovações por dia.
+   Com cliente esperando e a chave atual ainda valendo, o ensaio desiste em 2,5 s e o turno segue com ela.
 3. **Troca, repetindo se a resposta não vier.** A tentativa seguinte sai quando a anterior falha ou
    passa de 10 s calada, nenhuma é abandonada, e a primeira que trouxer o par encerra a espera na
    hora. Com cliente esperando são três; a agendada insiste por 25 s enquanto a conexão cair.
+   Se a espera acabar antes da resposta, o par que chegar tarde ainda é gravado por trás.
 4. **Recusado, relê os dois bancos e tenta o outro par** antes de dar a autorização por perdida. O
    `iat` tem resolução de segundo: duas renovações no mesmo segundo empatam, e o "mais novo" pode ser
-   o que já morreu.
+   o que já morreu. Com a cópia calada, isso não é "autorização perdida": adia e tenta de novo em 60 s.
 5. Grava nos dois **ao mesmo tempo**, insistindo por até 60 s, 8 s por tentativa (banco travado não
    devolve nem erro). Um que confirme já salva. Na de emergência o cliente é liberado 5 s depois
    disso, com a chave nova já na memória, e o outro banco continua sendo tentado por trás.
 
 Com a chave do principal vencida, `getCompanyToken` olha a cópia: é lá que está a nova quando o
-principal recusou a gravação.
+principal recusou a gravação. Se ela não ajudar, aquela instância fica 30 s sem perguntar de novo.
 
 Se os dois recusarem até o fim, o erro diz `PAR NOVO PERDIDO ... invalid_grant`, que é a palavra que
 o vigia do OS traduz para "a autorização do app se perdeu". A autorização nova (`exchangeAuthCode`)
@@ -1813,14 +1815,15 @@ conta disparava uma tentativa.
 **Limites conhecidos.** Se a função morrer entre a resposta do CRM e a gravação, o par se perde: a rota
 agendada foi de 60 para 300 s, acima da soma dos prazos, e a de emergência avisa a Vercel com
 `waitUntil`. Se os dois bancos gravarem mas demorarem mais de 8 s para responder, o alarme diz que o par
-se perdeu quando não se perdeu: a renovação seguinte acerta sozinha.
+se perdeu quando não se perdeu: a renovação seguinte acerta sozinha. Com a chave já vencida e o CRM
+calado, um turno espera 43 s antes de desistir (antes a função morria aos 60).
 
-**Conferido.** `scripts/test-h143-renovacao.ts` (83 verificações, num mundo falso com uso único de
-verdade) reproduz no código anterior o erro de 19/12 palavra por palavra, e 55 proteções desligadas
+**Conferido.** `scripts/test-h143-renovacao.ts` (99 verificações, num mundo falso com uso único de
+verdade) reproduz no código anterior o erro de 19/12 palavra por palavra, e 70 proteções desligadas
 uma a uma são percebidas. O ensaio foi provado no banco real, com a linha de teste do
-`test-espelho-token.ts`. Revisão independente com simulação em relógio virtual, seis defeitos achados
-antes de publicar e todos consertados. Nas tempestades dela (bancos recusando, travando e respondendo
-tarde, seis instâncias ao mesmo tempo), o código anterior perdia a chave em 2.551 de 6.000 rodadas; este,
-em nenhuma de 2.800. Nas manadas (duas a dez instâncias em até 3 s, com os bancos saudáveis, lentos ou
-recusando 5% dos pedidos), o anterior perdia 428 de 6.000 com as recusas; este, nenhuma de 9.000, e
-sempre com uma troca só.
+`test-espelho-token.ts`. Revisão independente em duas passadas, com simulação em relógio virtual: doze
+defeitos achados antes de publicar, todos consertados. Nas tempestades dela (bancos recusando, travando e
+respondendo tarde, seis instâncias ao mesmo tempo), o código anterior perdia a chave em 2.551 de 6.000
+rodadas; o final, em nenhuma de 2.800. Nas manadas (cinco ou dez instâncias em até 3 s, com os bancos
+saudáveis, lentos ou recusando 5% dos pedidos, e com a chave já vencida), o anterior perdia 428 de 6.000
+com as recusas; o final, nenhuma de 7.500, e sempre com uma troca só.

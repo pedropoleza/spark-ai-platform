@@ -32,6 +32,10 @@ const inFlightCompanyRefresh = new Map<string, Promise<void>>();
 // falhando, virando a rede de segurança antes do 401 reativo acontecer.
 const COMPANY_TOKEN_PROACTIVE_MARGIN_MS = 2 * 60 * 60 * 1000;
 
+/** H143: vencidas as duas chaves, quanto tempo a cópia fica sem ser relida depois de não ajudar. */
+const COPIA_SEM_AJUDA_MS = 30_000;
+const copiaNaoAjudou = new Map<string, number>();
+
 /**
  * Busca o company token no Supabase (Token Refresher table).
  * Devolve também `expires_in`/`updated_at` (já vêm no SELECT *) pra o caller
@@ -50,9 +54,10 @@ export async function getCompanyToken(companyId: string): Promise<CompanyTokenRo
   const espelho = await lerTokenEspelho(companyId).catch(() => null);
   if (espelho?.access_token) {
     // H143: na renovação o principal pode ter recusado a gravação, e aí a chave que vale está na cópia.
-    const venceu = isCompanyTokenNearExpiry(espelho, Date.now(), 0);
-    const copia = venceu ? await lerCopia(companyId, AbortSignal.timeout(3_000)).catch(() => null) : null;
+    const olharCopia = isCompanyTokenNearExpiry(espelho, Date.now(), 0) && Date.now() - (copiaNaoAjudou.get(companyId) ?? 0) > COPIA_SEM_AJUDA_MS;
+    const copia = olharCopia ? await lerCopia(companyId, AbortSignal.timeout(3_000)).catch(() => null) : null;
     const copiaVale = !!copia?.access_token && !isCompanyTokenNearExpiry(copia, Date.now(), 0);
+    if (olharCopia && !copiaVale) copiaNaoAjudou.set(companyId, Date.now());
     return lembrarCompanyToken(companyId, copiaVale ? copia : espelho);
   }
 

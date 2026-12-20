@@ -52,6 +52,7 @@ interface Mundo {
   crm?: () => Response;
   /** O que acontece com a resposta da n-ésima troca, depois de o CRM já ter trocado. `sem_rede` = nem chegou lá. */
   linha?: (n: number, ms: number) => "chega" | "cai" | "some" | "atrasa" | "corrida" | "sem_rede";
+  atrasoMs?: number;
   /** Enquanto vale a tolerância, o refresh_token usado devolve isto. */
   repete?: { rt: string; corpo: unknown };
   aoLer?: () => void;
@@ -108,7 +109,7 @@ globalThis.fetch = (async (alvo: RequestInfo | URL, init: RequestInit = {}) => {
     const corpoNovo = m.repete!.corpo;
     if (linha === "cai") throw new TypeError("fetch failed");
     if (linha === "some") return new Promise<Response>(() => {});
-    if (linha === "atrasa") return new Promise<Response>((r) => setTimeout(() => r(json(corpoNovo)), 90));
+    if (linha === "atrasa") return new Promise<Response>((r) => setTimeout(() => r(json(corpoNovo)), m.atrasoMs ?? 90));
     return json(corpoNovo);
   }
   if (url.pathname.endsWith("/admin_signals")) {
@@ -170,7 +171,9 @@ async function main() {
   confere("cabem na função agendada", soma <= maxDuration * 1000, `${soma / 1000} s em ${maxDuration} s`);
   confere("depois da troca insiste por tempo de uma queda de banco", P.depoisMs >= 45_000);
   confere("a troca insiste enquanto o CRM repete o par (30 s)", P.quedaMs >= 20_000 && P.quedaMs < 30_000 && 2 * (P.trocaMs + P.pausaMs) < 28_000);
-  Object.assign(PRAZOS, { tentativaMs: 40, pausaMs: 10, antesMs: 150, trocaMs: 50, quedaMs: 160, caladoMs: 120, depoisMs: 400, folgaMs: 60 });
+  confere("um banco lento, mas de pé, ainda responde", P.tentativaMs >= 5_000);
+  confere("com o par salvo num banco e cliente esperando, pouca espera pelo outro", P.folgaMs <= 10_000 && P.antesComClienteMs <= 5_000);
+  Object.assign(PRAZOS, { tentativaMs: 40, pausaMs: 10, antesMs: 150, antesComClienteMs: 40, trocaMs: 50, quedaMs: 160, caladoMs: 120, depoisMs: 400, folgaMs: 60 });
 
   console.log("=== dia normal ===");
   mundo();
@@ -251,9 +254,20 @@ async function main() {
   confere("agendada: não volta nunca, falha com o motivo", r.failed === 1 && m.pedidosAoCrm.length > 4 && r.failures[0].error === "fetch failed", [r.failures, m.pedidosAoCrm.length]);
   mundo({ linha: () => "cai" });
   confere("atendendo: três tentativas e devolve o turno", (await erroDe(refreshCompanyToken(CO))) === "fetch failed" && m.pedidosAoCrm.length === 3, m.pedidosAoCrm);
+  // Três pedidos, cada um respondido em 260 ms: o turno desiste aos 220, e o par chega aos 260.
+  mundo({ linha: () => "atrasa", atrasoMs: 260 });
+  confere("atendendo, CRM lento demais: devolve o turno", (await erroDe(refreshCompanyToken(CO))) === "o CRM não respondeu" && m.principal?.refresh_token === "rt-0");
+  await Promise.all(segurados);
+  confere("e o par que chegou depois é guardado nos dois", m.principal?.refresh_token === "rt-1" && m.copia?.refresh_token === "rt-1", [m.principal?.refresh_token, m.copia?.refresh_token]);
   passar(HORA);
+  PRAZOS.caladoMs = 500;
   mundo({ linha: () => "some" });
   let t0 = Date.now();
+  confere("atendendo, CRM calado: não espera o prazo da agendada", (await erroDe(refreshCompanyToken(CO))) === "o CRM não respondeu" && Date.now() - t0 < 400, `${Date.now() - t0} ms`);
+  PRAZOS.caladoMs = 120;
+  passar(HORA);
+  mundo({ linha: () => "some" });
+  t0 = Date.now();
   r = await refreshAllCompanyTokens();
   confere("CRM calado do começo ao fim: desiste e diz", r.failed === 1 && r.failures[0].error === "o CRM não respondeu" && Date.now() - t0 < 600, [r.failures, Date.now() - t0]);
   mundo();
@@ -288,6 +302,13 @@ async function main() {
   r = await refreshAllCompanyTokens();
   confere("na próxima renova normalmente", r.refreshed === 1 && m.principal?.refresh_token === "rt-1", r);
 
+  for (const [nome, idadeH, curto] of [["com a chave atual servindo, o turno segue com ela logo", 23, true], ["com ela vencida, insiste", 25, false]] as const) {
+    mundo({ noPrincipal: (op) => (op === "ensaiar" ? "recusa" : "ok") }, idadeH);
+    const ini = Date.now();
+    const erro = await erroDe(refreshCompanyToken(CO));
+    confere(`atendendo, ${nome}`, /renovação adiada/.test(erro) && m.pedidosAoCrm.length === 0 && Date.now() - ini < 100 === curto, `${Date.now() - ini} ms ${erro}`);
+  }
+
   mundo({ noPrincipal: () => "recusa" });
   r = await refreshAllCompanyTokens();
   confere("não lê: também não troca, mesmo com a cópia de pé", r.failed === 1 && m.pedidosAoCrm.length === 0, r);
@@ -320,6 +341,24 @@ async function main() {
     r = await refreshAllCompanyTokens();
     confere(`${nome}: recusado o primeiro, usa o outro`, r.refreshed === 1 && m.principal?.refresh_token === "rt-1" && m.copia?.refresh_token === "rt-1", [r, m.pedidosAoCrm]);
   }
+  mundo({ valido: "rt-vivo" });
+  m.copia = { ...m.principal!, refresh_token: "rt-vivo" };
+  m.crm = () => { m.crm = undefined; return new Response(`<html>${"<!-- página de erro -->".repeat(20)}</html>`, { status: 502 }); };
+  r = await refreshAllCompanyTokens();
+  confere("a recusa é vista mesmo atrás de uma página de erro comprida", r.refreshed === 1 && m.principal?.refresh_token === "rt-1", [r, m.pedidosAoCrm]);
+  mundo({ valido: "rt-vivo", noPrincipal: (op, n) => (op === "ensaiar" && n > 1 ? "recusa" : "ok") });
+  m.copia = { ...m.principal!, refresh_token: "rt-vivo" };
+  r = await refreshAllCompanyTokens();
+  confere("a segunda troca também só sai depois de um ensaio", r.failed === 1 && /não está gravando/.test(r.failures[0].error) && !m.pedidosAoCrm.includes("rt-vivo"), [r.failures, m.pedidosAoCrm]);
+  mundo({ valido: "rt-vivo", naCopia: (op) => (op === "ler" ? "recusa" : "ok") });
+  m.copia = { ...m.principal!, refresh_token: "rt-vivo" };
+  const semCopia = await erroDe(refreshCompanyToken(CO));
+  confere("recusado e com a cópia calada: adia, não diz que perdeu", /renovação adiada, .*a cópia não respondeu/.test(semCopia) && !/invalid_grant/.test(semCopia), semCopia);
+  passar(11_000);
+  confere("espera um minuto, sem mandar autorizar de novo", /menos de 60 s/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 3, m.pedidosAoCrm);
+  passar(50_000);
+  m.naCopia = () => "ok";
+  confere("a cópia voltou: renova com o par dela", (await refreshCompanyToken(CO)).refresh_token === "rt-1");
   mundo({ valido: "nenhum" });
   m.copia = { ...m.principal!, refresh_token: "rt-x" };
   r = await refreshAllCompanyTokens();
@@ -330,6 +369,7 @@ async function main() {
   t0 = Date.now();
   r = await refreshAllCompanyTokens();
   confere("renova com a cópia fora", r.refreshed === 1 && m.principal?.refresh_token === "rt-1", r);
+  confere("e sem insistir nela antes da troca", inicioDaTroca - t0 < 100, `${inicioDaTroca - t0} ms`);
   confere("sem esperar o prazo inteiro dela", Date.now() - t0 < 300, `${Date.now() - t0} ms`);
   mundo({ naCopia: (op) => (op === "gravar" ? "trava" : "ok") });
   r = await refreshAllCompanyTokens();
@@ -411,7 +451,7 @@ async function main() {
   const pede = async () => { invalidateCompanyTokenCache(); return (await getCompanyToken(CO)).access_token; };
   mundo({}, 25);
   m.copia = par("rt-1", Date.now() - HORA);
-  confere("outra instância atende com a da cópia", (await pede()) === m.copia.access_token);
+  confere("outra instância atende com a da cópia, quantas vezes pedir", (await pede()) === m.copia.access_token && (await pede()) === m.copia.access_token);
   mundo({}, 2);
   m.copia = par("rt-velho", Date.now() - HORA);
   vezes = {};
@@ -419,8 +459,16 @@ async function main() {
   mundo({}, 25);
   m.copia = par("rt-velho", Date.now() - 26 * HORA);
   confere("as duas vencidas: fica a do principal", (await pede()) === m.principal?.access_token);
+  await pede(); await pede();
+  confere("e a cópia não é relida a cada pedido", vezes["copia:ler"] === 1, vezes);
+  passar(31_000);
+  await pede();
+  confere("só meio minuto depois", vezes["copia:ler"] === 2, vezes);
   mundo({ naCopia: () => "recusa" }, 25);
   confere("a cópia fora: fica a do principal", (await pede()) === m.principal?.access_token);
+  mundo({ naCopia: () => "trava" }, 25);
+  t0 = Date.now();
+  confere("a cópia travada segura o pedido por 3 s, não mais", (await pede()) === m.principal?.access_token && Date.now() - t0 < 4_500, `${Date.now() - t0} ms`);
 
   console.log("=== primeira vez e autorização nova ===");
   mundo();
