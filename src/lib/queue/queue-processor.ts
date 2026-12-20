@@ -1,5 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { GHLClient } from "@/lib/ghl/client";
+import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { buildSystemPrompt, buildRuntimeContext, buildResponseJsonSchema } from "@/lib/ai/sales-prompt-builder";
 import { formatAvailableSlots, filterSlotsToBusinessHours } from "@/lib/ai/slots-format";
 import { extractSlotIsoList } from "@/lib/ai/slot-guard";
@@ -290,6 +290,10 @@ export interface MessageGroup {
   esperandoCrmDesde?: Date;
   /** H141: começo da queda atual. Vazio quando o CRM já respondeu depois do último adiamento. */
   quedaDesde?: Date;
+  /** H141: desde quando só o histórico não vem (o contato responde). */
+  semHistoricoDesde?: Date;
+  /** H141: neste turno só o histórico não veio. */
+  soFaltouHistorico?: boolean;
 }
 
 /**
@@ -343,7 +347,7 @@ async function anotarEspera(
 ): Promise<void> {
   const { data } = await supabase
     .from("execution_log")
-    .select("action_type, created_at")
+    .select("action_type, created_at, action_payload")
     .eq("location_id", group.locationId)
     .eq("contact_id", group.contactId)
     .in("action_type", ["crm_fora_adiado", "crm_fora_guardado"])
@@ -351,12 +355,14 @@ async function anotarEspera(
     .gte("created_at", limitesDoLote(group).primeira.toISOString())
     .order("created_at", { ascending: true })
     .limit(50);
-  const linhas = (data as Array<{ action_type: string; created_at: string }> | null) ?? [];
+  const linhas = (data as Array<{ action_type: string; created_at: string; action_payload: { so_historico?: boolean } | null }> | null) ?? [];
   if (linhas.length === 0) return;
   group.esperandoCrmDesde = new Date(linhas[0].created_at);
   const guardado = linhas.map((l) => l.action_type).lastIndexOf("crm_fora_guardado");
-  const recomeco = linhas[guardado + 1]?.created_at;
-  group.quedaDesde = recomeco ? new Date(recomeco) : undefined;
+  const destaQueda = linhas.slice(guardado + 1);
+  const semHistorico = destaQueda.find((l) => l.action_payload?.so_historico);
+  group.quedaDesde = destaQueda[0] && new Date(destaQueda[0].created_at);
+  group.semHistoricoDesde = semHistorico && new Date(semHistorico.created_at);
 }
 
 /**
@@ -415,7 +421,7 @@ async function adiarPorCrmFora(
     conversation_id: group.conversationId,
   };
 
-  let quando = proximaTentativa(group.quedaDesde ?? null);
+  let quando = proximaTentativa((group.soFaltouHistorico ? group.semHistoricoDesde : group.quedaDesde) ?? null);
   if (!quando) {
     // retry_count no teto: a repetição de sempre não traz de volta quem já saiu por aqui.
     await supabase.from("message_queue").update({ status: "failed", retry_count: 3 }).in("id", ids).eq("status", "processing");
@@ -462,10 +468,10 @@ async function adiarPorCrmFora(
     return;
   }
   console.warn(`[Processor] H141: CRM fora do ar, contact=${group.contactId} volta para a fila até ${quando.toISOString()} (${motivo.slice(0, 120)})`);
-  if (group.quedaDesde) return;
+  if (group.soFaltouHistorico ? group.semHistoricoDesde : group.quedaDesde) return;
   const { error: logErr } = await supabase.from("execution_log").insert({
     ...linha, action_type: "crm_fora_adiado", success: true,
-    action_payload: { motivo, mensagens: ids.length, proxima_tentativa: quando.toISOString() },
+    action_payload: { motivo, mensagens: ids.length, proxima_tentativa: quando.toISOString(), ...(group.soFaltouHistorico && { so_historico: true }) },
   });
   if (logErr) console.warn("[Processor] falha ao auditar H141:", logErr.message);
 }
@@ -779,8 +785,9 @@ export async function processMessageQueue(opts?: {
     }
 
     const ids = group.messages.map((m) => m.id);
-    // O turno normal roda em menos de um minuto e nem consulta (o adiamento mais curto é de 60 s).
-    if (Date.now() - limitesDoLote(group).primeira.getTime() >= 55_000) await anotarEspera(supabase, group);
+    // O turno normal roda em menos de um minuto e nem consulta: sozinha na fila, a mensagem adiada
+    // volta em 60 s ou mais. Com outra chegando atrás, as duas saem na hora da nova.
+    if (group.messages.length > 1 || Date.now() - limitesDoLote(group).primeira.getTime() >= 55_000) await anotarEspera(supabase, group);
     const queda = await crmFora(group.locationId);
     if (queda) {
       await adiarPorCrmFora(supabase, group, queda);
@@ -1028,7 +1035,7 @@ async function processGroup(
     if (conta?.company_id) {
       try {
         const r = await withDeadline(
-          new GHLClient(conta.company_id, group.locationId).get<{ contact?: typeof cadastro }>(`/contacts/${group.contactId}`),
+          new GHLClient(conta.company_id, group.locationId, COM_O_LEAD_ESPERANDO).get<{ contact?: typeof cadastro }>(`/contacts/${group.contactId}`),
           LIMITE_DA_LEITURA_MS,
           "contato",
         );
@@ -1529,7 +1536,7 @@ async function processGroup(
       if (locationForBilling?.company_id) {
         try {
           const r = await withDeadline(
-            new GHLClient(locationForBilling.company_id, group.locationId).get<{
+            new GHLClient(locationForBilling.company_id, group.locationId, COM_O_LEAD_ESPERANDO).get<{
               contact?: { tags?: string[] };
             }>(`/contacts/${group.contactId}`),
             LIMITE_DA_LEITURA_MS,
@@ -1927,7 +1934,8 @@ async function processGroup(
         const match = msg.message_body.match(/\[audio:\s*(https?:\/\/[^\]]+)\]/);
         if (match) audioUrl = match[1];
       }
-      if (audioUrl) {
+      // H141: o turno que voltou para a fila já tem a transcrição no corpo. Não paga duas vezes.
+      if (audioUrl && !msg.message_body.startsWith(PREFIXO_AUDIO_TRANSCRITO)) {
         console.log(`[Processor] Transcribing audio (toggle ON): ${audioUrl.substring(0, 80)}`);
         // Fix bug observado em prod 2026-08-06 (caso Márcia/Five Star, "a IA
         // continua falando que não consegue ouvir áudio"): a transcrição era
@@ -2053,7 +2061,7 @@ async function processGroup(
 
   // 3. Buscar dados do GHL em paralelo (messages + contact + slots).
   // Pre-step: garantir convId (sequencial, mas só executa se não tiver cache).
-  const ghlClient = new GHLClient(location.company_id, group.locationId);
+  const ghlClient = new GHLClient(location.company_id, group.locationId, COM_O_LEAD_ESPERANDO);
   let convId = convState?.conversation_id || group.conversationId || "";
   if (!convId) {
     try {
@@ -2137,10 +2145,18 @@ async function processGroup(
   }
   // Um dos dois travou: também espera um minuto. Antes do limite a função morria aqui e o lead
   // voltava em 5 minutos, com o histórico; seguir sem ele seria trocar um atraso por uma gafe.
-  for (const leitura of [messagesSettled, contactSettled]) {
-    if (leitura.status === "rejected" && leitura.reason instanceof DeadlineExceededError) {
-      throw new CrmForaDoArError(motivoDaQueda(leitura.reason));
-    }
+  if (contactSettled.status === "rejected" && contactSettled.reason instanceof DeadlineExceededError) {
+    throw new CrmForaDoArError(motivoDaQueda(contactSettled.reason));
+  }
+  // Só o histórico não vem: 5 minutos de paciência e segue sem ele, como sempre foi. Quem já esperava
+  // o CRM aguarda mesmo que ele falhe na hora: é ali que se vê se a equipe atendeu nesse tempo.
+  if (
+    messagesSettled.status === "rejected" &&
+    (messagesSettled.reason instanceof DeadlineExceededError || (group.esperandoCrmDesde && ehCrmForaDoAr(messagesSettled.reason))) &&
+    Date.now() - (group.semHistoricoDesde ?? new Date()).getTime() < 5 * 60_000
+  ) {
+    group.soFaltouHistorico = true;
+    throw new CrmForaDoArError(motivoDaQueda(messagesSettled.reason));
   }
 
   // H89 — "Regras de desligamento" do agente (Hub → tag/campo), aplicadas AQUI

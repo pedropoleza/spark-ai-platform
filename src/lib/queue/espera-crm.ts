@@ -12,7 +12,7 @@ import type { WorkingHoursConfig } from "@/types/agent";
 import { ehCrmForaDoAr, motivoDaQueda } from "@/lib/ghl/crm-fora";
 import { isWithinWorkingHours, nextWorkingHourStart } from "./working-hours";
 import { ajustarParaJanela } from "./janela-de-envio";
-import { contatoDaEquipe, ehRespostaDeRobo, type MensagemDoHistoricoGhl } from "./human-takeover";
+import { contatoDaEquipe, ehRespostaDeRobo, RESPOSTA_HUMANA_MIN_MS, type MensagemDoHistoricoGhl } from "./human-takeover";
 
 /** Nos primeiros 10 minutos tenta a cada minuto (a maioria das falhas passa logo); depois, a cada 5. */
 export const QUEDA_CURTA_MS = 10 * 60_000;
@@ -134,8 +134,9 @@ export function horaDoTurnoAtrasado(args: {
  * pausa a conversa continua sendo a regra de todo dia.
  *
  * Conta a partir da PRIMEIRA mensagem que ficou sem resposta: se a equipe respondeu às 11h e o lead
- * falou com ela às 11h05, a conversa é da equipe. Ficam de fora a auto-resposta do WhatsApp, que sai
- * segundos depois do lead, e o que veio antes de alguém religar a IA na mão.
+ * falou com ela às 11h05, a conversa é da equipe. Ficam de fora a auto-resposta do WhatsApp e o que
+ * veio antes de alguém religar a IA na mão. A auto-resposta sai segundos depois da PRIMEIRA mensagem
+ * ou repete o mesmo texto: quem atende depressa um "alguém aí?" é gente.
  *
  * Devolve a hora da resposta da equipe, ou null.
  */
@@ -147,7 +148,10 @@ export function equipeRespondeuNaEspera<T extends MensagemDoHistoricoGhl>(
   const desde = args.primeiraDoLead.getTime();
   // Tropeço curto do CRM não muda a regra: foi um dia normal com um minuto de atraso.
   if ((args.agora ?? new Date()).getTime() - desde < QUEDA_CURTA_MS) return null;
-  const equipe = contatoDaEquipe(mensagens, ia, (m) => ehRespostaDeRobo(m, mensagens));
+  const primeiras = mensagens.filter((m) => m.direction !== "inbound" || Date.parse(String(m.dateAdded)) <= desde + RESPOSTA_HUMANA_MIN_MS);
+  const texto = (m: T) => (m.body || "").trim();
+  const repetido = (m: T) => !!texto(m) && mensagens.some((o) => o !== m && o.direction === "outbound" && texto(o) === texto(m));
+  const equipe = contatoDaEquipe(mensagens, ia, (m) => ehRespostaDeRobo(m, repetido(m) ? mensagens : primeiras));
   const em = Date.parse(String(equipe?.dateAdded));
   return em > Math.max(desde, args.religadaEmMs ?? 0) ? new Date(em).toISOString() : null;
 }

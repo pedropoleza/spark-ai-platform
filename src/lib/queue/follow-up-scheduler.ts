@@ -1,5 +1,5 @@
 import { createAdminClient } from "@/lib/supabase/admin";
-import { GHLClient } from "@/lib/ghl/client";
+import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { ehCrmForaDoAr, LIMITE_DA_LEITURA_MS } from "@/lib/ghl/crm-fora";
 import { withDeadline } from "@/lib/utils/deadline";
 import { isChatMessageType } from "@/lib/ghl/message-sources";
@@ -544,7 +544,7 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
       let contatoDoTick: ContatoParaRegras | null = null;
       if (locData) {
         try {
-          const dndClient = new GHLClient(locData.company_id, followUp.location_id);
+          const dndClient = new GHLClient(locData.company_id, followUp.location_id, COM_O_LEAD_ESPERANDO);
           const contactCheck = await withDeadline(
             dndClient.get<{
               contact: { dnd?: boolean; dndSettings?: { all?: { status?: string } } } & ContatoParaRegras;

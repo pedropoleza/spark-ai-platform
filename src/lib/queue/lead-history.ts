@@ -17,7 +17,9 @@
  * Fail-soft: erro de fetch GHL = retorna LeadContext vazio em vez de quebrar
  * o turn do bot. Bot apenas perde o awareness, mas responde.
  */
-import { GHLClient } from "@/lib/ghl/client";
+import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
+import { LIMITE_DA_LEITURA_MS } from "@/lib/ghl/crm-fora";
+import { withDeadline } from "@/lib/utils/deadline";
 import { isHumanOutboundSource, isChatMessageType } from "@/lib/ghl/message-sources";
 import { isAiEcho, extractAiSentTexts, extractAiSentIds, hasUnfilledMergeField } from "@/lib/queue/human-takeover";
 import { createAdminClient } from "@/lib/supabase/admin";
@@ -38,8 +40,10 @@ async function nomesDosCampos(client: GHLClient, locationId: string): Promise<Ma
   if (hit && hit.expiresAt > Date.now()) return hit.value;
   const mapa = new Map<string, string>();
   try {
-    const r = await client.get<{ customFields?: Array<{ id?: string; name?: string }> }>(
-      `/locations/${locationId}/customFields`,
+    const r = await withDeadline(
+      client.get<{ customFields?: Array<{ id?: string; name?: string }> }>(`/locations/${locationId}/customFields`),
+      LIMITE_DA_LEITURA_MS,
+      "campos da conta",
     );
     for (const f of r?.customFields || []) {
       if (f?.id && f?.name) mapa.set(f.id, f.name);
@@ -267,24 +271,20 @@ export async function loadLeadHistory(
   if (hit && hit.expiresAt > Date.now()) return hit.value;
 
   const start = Date.now();
-  const client = new GHLClient(companyId, locationId);
+  const client = new GHLClient(companyId, locationId, COM_O_LEAD_ESPERANDO);
+  // H141: a memória é complemento. Uma rota travada não pode segurar a resposta até a função morrer.
+  const ler = <T>(rota: string) => withDeadline(client.get<T>(rota), LIMITE_DA_LEITURA_MS, "memória do lead").catch(() => null);
   const msgsCount = Math.max(5, Math.min(50, config.messages_count));
 
   try {
     // Paralelo: contato + conversations
     const [contactRes, convRes, apptRes] = await Promise.all([
-      client.get<GhlContactResp>(`/contacts/${contactId}`).catch(() => null),
-      client
-        .get<GhlConvSearchResp>(`/conversations/search?locationId=${locationId}&contactId=${contactId}&limit=5`)
-        .catch(() => null),
+      ler<GhlContactResp>(`/contacts/${contactId}`),
+      ler<GhlConvSearchResp>(`/conversations/search?locationId=${locationId}&contactId=${contactId}&limit=5`),
       // H116 (caso Ricardo, Alves Cury 02/11): reuniões do contato. A ativação em
       // lote perguntou "conseguiu participar?" 4 h ANTES do Zoom: a IA não sabia
       // que a reunião existia nem quando era.
-      client
-        .get<{ events?: Array<{ startTime?: string; title?: string; appointmentStatus?: string }> }>(
-          `/contacts/${contactId}/appointments`,
-        )
-        .catch(() => null),
+      ler<{ events?: Array<{ startTime?: string; title?: string; appointmentStatus?: string }> }>(`/contacts/${contactId}/appointments`),
     ]);
 
     const contact = contactRes?.contact || {};
@@ -293,26 +293,20 @@ export async function loadLeadHistory(
     // Conversação principal: a mais recente
     const mainConv = conversations[0];
     const messagesPromise = mainConv
-      ? client
-          .get<GhlMessageResp>(`/conversations/${mainConv.id}/messages?limit=${msgsCount}`)
-          .catch(() => null)
+      ? ler<GhlMessageResp>(`/conversations/${mainConv.id}/messages?limit=${msgsCount}`)
       : Promise.resolve(null);
 
     // Notas (opt)
     const notesPromise = config.include_notes
-      ? client.get<GhlNotesResp>(`/contacts/${contactId}/notes?limit=5`).catch(() => null)
+      ? ler<GhlNotesResp>(`/contacts/${contactId}/notes?limit=5`)
       : Promise.resolve(null);
 
     // Opps (opt) + pipelines pra resolver nome do stage
     const oppsPromise = config.include_opportunities
-      ? client
-          .get<GhlOppResp>(`/opportunities/search?location_id=${locationId}&contact_id=${contactId}&limit=5`)
-          .catch(() => null)
+      ? ler<GhlOppResp>(`/opportunities/search?location_id=${locationId}&contact_id=${contactId}&limit=5`)
       : Promise.resolve(null);
     const pipelinesPromise = config.include_opportunities
-      ? client
-          .get<GhlPipelinesResp>(`/opportunities/pipelines?locationId=${locationId}`)
-          .catch(() => null)
+      ? ler<GhlPipelinesResp>(`/opportunities/pipelines?locationId=${locationId}`)
       : Promise.resolve(null);
 
     const [messagesRes, notesRes, oppsRes, pipelinesRes] = await Promise.all([

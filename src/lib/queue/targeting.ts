@@ -23,7 +23,7 @@ import type {
   AttributionField,
   AttributionScope,
 } from "@/types/agent";
-import { GHLClient } from "@/lib/ghl/client";
+import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { ehCrmForaDoAr, LIMITE_DA_LEITURA_MS, motivoDaQueda } from "@/lib/ghl/crm-fora";
 import { reportError } from "@/lib/admin-signals/report-error";
 import { withDeadline } from "@/lib/utils/deadline";
@@ -469,7 +469,7 @@ export async function checkContactExclusion(
   try {
     let opps: GhlOpp[] = [];
     if (buscarContato || precisaOpps) {
-      const client = new GHLClient(companyId as string, locationId);
+      const client = new GHLClient(companyId as string, locationId, COM_O_LEAD_ESPERANDO);
       const [contatoRes, oppsRes] = await Promise.all([
         buscarContato ? withDeadline(client.get<unknown>(`/contacts/${contactId}`), LIMITE_DA_LEITURA_MS, "contato") : Promise.resolve(null),
         // H100: snake_case. Em camelCase a API devolve 422 e a exclusão por
@@ -530,7 +530,7 @@ export async function checkContactMatchesTargeting(
   }
 
   try {
-    const client = new GHLClient(companyId, locationId);
+    const client = new GHLClient(companyId, locationId, COM_O_LEAD_ESPERANDO);
     const types = collectLeafTypes(set);
     // `attribution` lê do próprio contato (attributionSource) — sem ele aqui, o
     // GET nem aconteceria e a regra de origem nunca casaria em produção.

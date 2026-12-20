@@ -1601,9 +1601,18 @@ ficaria preso à toa.
 6. **CRM travado também é CRM fora.** Um pedido sem resposta tentava 3 vezes de 20 s, a função morria
    aos 60 s e, no webhook, a mensagem do lead morria junto. Toda leitura que vem antes da IA espera no
    máximo 10 s (`LIMITE_DA_LEITURA_MS`; em 114 turnos reais a pior levou 4 s). Histórico ou contato
-   travado devolve o lead para a fila; agenda e oportunidades seguem como quando falhavam. A renovação
-   da chave da agência fica **sem** limite de propósito: ela troca a chave de renovação, e abandonar o
-   pedido no meio pode perder a nova.
+   travado devolve o lead para a fila; agenda, oportunidades e memória do lead seguem como quando
+   falhavam. A renovação da chave da agência fica **sem** limite de propósito: ela troca a chave de
+   renovação, e abandonar o pedido no meio pode perder a nova.
+7. **Um pedido só que não volta não é queda.** Com o limite de 10 s, a segunda tentativa do cliente (que
+   só vinha aos 20 s) deixou de existir, e várias regras liberam a IA quando não conseguem ler: ela
+   falava com o cliente que tem etiqueta de exclusão, com negócio já fechado e na entrada que é da
+   automação. Passados 4 s sem resposta, sai um segundo pedido e vale o que voltar primeiro
+   (`COM_O_LEAD_ESPERANDO`). O primeiro **não** é cancelado: um CRM lento, de 6 s por leitura, continua
+   atendendo. Só em leitura; envio nunca é repetido.
+8. **Só o histórico não vem.** Espera 5 minutos por ele, contados de quando só ele falta, e segue sem,
+   como antes. Quem já vinha de uma queda espera mesmo que ele falhe na hora: é no histórico que se vê
+   se a equipe atendeu. O áudio já transcrito não é transcrito nem cobrado de novo a cada volta.
 
 **Quando o CRM volta.** Responder atrasado tem riscos próprios:
 1. **Hora.** Atraso menor que 30 minutos sai na hora. Maior, só entre 8h e 21h **no relógio do lead**
@@ -1614,8 +1623,9 @@ ficaria preso à toa.
 2. **Equipe.** Nessas horas a equipe atende na mão. Se alguém da conta respondeu depois da **primeira**
    mensagem que ficou esperando, a IA cala **este turno** (`ai_paused_skip`, motivo
    `crm_fora_equipe_respondeu`). Nunca pausa a conversa: isso continua sendo a regra de todo dia. Só
-   vale depois de 10 minutos de espera, a auto-resposta do WhatsApp (segundos depois do lead) não conta
-   como equipe, e quem religou a IA na mão depois disso tem a última palavra.
+   vale depois de 10 minutos de espera, e quem religou a IA na mão depois disso tem a última palavra. A
+   auto-resposta do WhatsApp não conta como equipe: é a que sai em menos de 15 s da **primeira** mensagem
+   ou repete o mesmo texto. Quem responde em 9 s a um "alguém aí?" é gente.
 3. **Resposta em dobro.** (a) Conta com mais de uma IA: a mensagem da queda fica guardada para as 8h na
    fila de uma, às 23h o lead escreve de novo e a outra responde. Se uma mensagem **mais nova** dele já
    foi respondida, o turno atrasado sai sem falar (motivo `crm_fora_ja_respondido`). Comparar só a hora
@@ -1624,7 +1634,8 @@ ficaria preso à toa.
    hora e viram um turno só.
 4. **Entrada pela automação** (Jussara, Bruno). A 1ª mensagem é calada porque o workflow saúda. Com o
    CRM fora ela espera na fila enquanto o lead já responde ao workflow, e o lote traz as duas coisas:
-   a entrada é registrada e a IA responde o que ele mandou.
+   a entrada é registrada e a IA responde o que ele mandou. Vale também para duas mensagens em poucos
+   segundos: a nova puxa a que esperava, e o lote sai antes de completar um minuto.
 5. **Uma chance só.** A repetição dos turnos que falham olhava as últimas 2 h **desde que a mensagem
    chegou**. Quem esperou mais que isso (CRM fora, ou o expediente) tinha uma tentativa e acabava ali.
    Agora conta **da falha**, com teto de 7 dias para não acordar mensagem antiga.
@@ -1641,16 +1652,21 @@ de liga e desliga ficam de fora de propósito: limpar uma salva como `"1\n"` mud
 - Se o CRM cair **só na hora do envio**, depois de a IA já ter escrito, o turno termina como antes do
   H141. Refazer dali poderia mandar a mesma mensagem duas vezes.
 - Áudio mandado pela equipe através de um workflow aparece sem texto e sem autor, e pode calar um turno
-  atrasado.
+  atrasado. O mesmo vale para uma mensagem de ausência que só aparece na segunda mensagem do lead.
+- Pelo celular, uma resposta da equipe em menos de 15 s à **primeira** mensagem do lead é lida como
+  auto-resposta.
+- Se o histórico continuar fora por mais de 5 minutos depois que o resto voltou, a IA responde sem saber
+  se a equipe atendeu.
 
 **Como acompanhar:** `execution_log.action_type in ('crm_fora_adiado', 'crm_fora_guardado',
 'crm_fora_desistiu')` e `action_payload->>'reason' in ('crm_fora_equipe_respondeu',
 'crm_fora_ja_respondido')`. Quem avisa que a chave parou de renovar é o OS
 (`/api/cron/vigia-chave-crm`), cerca de 17 horas antes de ela vencer num caso como este.
 
-**Testes:** `scripts/test-h141-crm-fora.ts` (133 cenas, com banco e CRM simulados e relógio parado).
-Desligando cada conserto, um por vez, o teste reclama nos 23. Os riscos da volta vieram de uma revisão
-independente antes de publicar: 8 defeitos reais na primeira versão, todos com cena própria hoje. O
+**Testes:** `scripts/test-h141-crm-fora.ts` (154 cenas, com banco e CRM simulados e relógio parado).
+Desligando cada conserto, um por vez, o teste reclama nos 37. Os riscos da volta vieram de duas revisões
+independentes antes de publicar: 8 defeitos reais na primeira versão e 4 na segunda (dois deles
+criados pelos próprios consertos da primeira), todos com cena própria hoje. O
 banco simulado de `test-h140-turno-completo` e de `test-targeting-exclusao-ativa` ganhou a chave de
 agência, porque a fila agora confere a chave antes do turno. Suíte inteira nos dois códigos: nenhuma
 diferença.

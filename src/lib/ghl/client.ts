@@ -6,13 +6,22 @@ import { GHL_API_BASE, GHL_API_VERSION } from "@/lib/utils/constants";
 // o bastante pra não cortar call legítima — nenhuma REST do GHL leva 20s.
 const GHL_FETCH_TIMEOUT_MS = 20_000;
 
+/**
+ * H141: cliente das leituras feitas com o lead esperando. Um pedido preso só desiste aos 20 s, mais
+ * do que o turno tem, e sem a resposta a IA falava com quem devia calar. Passou de 4 s (o turno mais
+ * lento medido), sai um segundo pedido e vale o que voltar primeiro: CRM lento continua atendido.
+ */
+export const COM_O_LEAD_ESPERANDO = { segundoPedidoMs: 4_000 };
+
 export class GHLClient {
   private companyId: string;
   private locationId: string;
+  private segundoPedidoMs?: number;
 
-  constructor(companyId: string, locationId: string) {
+  constructor(companyId: string, locationId: string, opts: { segundoPedidoMs?: number } = {}) {
     this.companyId = companyId;
     this.locationId = locationId;
+    this.segundoPedidoMs = opts.segundoPedidoMs;
   }
 
   private async getHeaders(): Promise<Record<string, string>> {
@@ -132,6 +141,15 @@ export class GHLClient {
     }
   }
 
+  /** Só para GET: repetir uma escrita enquanto a primeira ainda pode valer duplicaria a ação. */
+  private comSegundoPedido(pedir: () => Promise<Response>): Promise<Response> {
+    if (!this.segundoPedidoMs) return pedir();
+    return new Promise((ok, falhou) => {
+      const relogio = setTimeout(() => void pedir().then(ok, falhou), this.segundoPedidoMs);
+      void pedir().then(ok, falhou).finally(() => clearTimeout(relogio));
+    });
+  }
+
   async get<T>(path: string, params?: Record<string, string>): Promise<T> {
     const url = new URL(`${GHL_API_BASE}${path}`);
     if (params) {
@@ -142,7 +160,7 @@ export class GHLClient {
 
     return this.retryOnAuth<T>(async () => {
       const headers = await this.getHeaders();
-      return this.fetchWithTimeout(url.toString(), { headers });
+      return this.comSegundoPedido(() => this.fetchWithTimeout(url.toString(), { headers }));
     });
   }
 

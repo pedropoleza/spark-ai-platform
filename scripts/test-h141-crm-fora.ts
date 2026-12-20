@@ -103,17 +103,19 @@ async function banco(url: URL, init?: RequestInit): Promise<Response> {
 }
 
 // --- CRM falso ---
-type Estado = "ok" | "chave" | "api" | "rede" | "inativa" | "so_historico" | "travado" | "contato_travado" | "historico_travado" | "agenda_travada" | "tudo_travado";
+type Estado = "ok" | "lento" | "chave" | "api" | "rede" | "inativa" | "so_historico" | "travado" | "contato_travado" | "historico_travado" | "agenda_travada" | "memoria_travada" | "tudo_travado";
 /** O CRM aceita o pedido e nunca responde, mesmo com a chave valendo. */
-const TRAVA: Partial<Record<Estado, RegExp>> = { contato_travado: /^\/contacts\//, historico_travado: /\/messages$/, agenda_travada: /\/free-slots$/, tudo_travado: /^\/(contacts|conversations|opportunities|calendars)\// };
+const TRAVA: Partial<Record<Estado, RegExp>> = { contato_travado: /^\/contacts\//, historico_travado: /\/messages$/, agenda_travada: /\/free-slots$/, memoria_travada: /\/(appointments|notes)$/, tudo_travado: /^\/(contacts|conversations|opportunities|calendars)\// };
 let crm: Estado = "ok", etiquetas: string[] = [], historico: Linha[] = [], enviadas: string[] = [], idas: string[] = [], contatoApagado = false;
+/** Só o PRÓXIMO pedido desta rota não volta; os seguintes respondem na hora. */
+let prendeUm: RegExp | null = null;
+let negocios: Linha[] = [], horarios: Linha = {}, aoModeloTexto = "", transcritos = 0;
 /** Algo que acontece no banco enquanto o pedido ao CRM está no ar. */
 let noMeio: (() => void) | null = null;
 /** O mesmo, só que durante o envio da mensagem da IA. */
 let noEnvio: (() => void) | null = null;
 function crmFalso(url: URL, init?: RequestInit): Response | Promise<Response> {
   const p = url.pathname, m = (init?.method || "GET").toUpperCase();
-  idas.push(`${m} ${p}`);
   if (noMeio) { noMeio(); noMeio = null; }
   const r = (status: number, corpo: unknown) => new Response(JSON.stringify(corpo), { status, headers: { "content-type": "application/json" } });
   if (crm === "rede") throw new TypeError("fetch failed");
@@ -128,7 +130,7 @@ function crmFalso(url: URL, init?: RequestInit): Response | Promise<Response> {
     return r(201, { access_token: `conta-${++seq}`, expires_in: 86399 });
   }
   if (crm === "api") return r(502, { message: "Bad gateway" });
-  if (m === "GET" && TRAVA[crm]?.test(p)) return new Promise<Response>((_, recusa) => init?.signal?.addEventListener("abort", () => recusa(new DOMException("This operation was aborted", "AbortError"))));
+  if (m === "GET" && (prendeUm?.test(p) ? !(prendeUm = null) : TRAVA[crm]?.test(p))) return new Promise<Response>((_, recusa) => init?.signal?.addEventListener("abort", () => recusa(new DOMException("This operation was aborted", "AbortError"))));
   if (crm === "so_historico" && /\/conversations\/[^/]+\/messages/.test(p)) return r(500, { message: "Internal error" });
   if (p.startsWith("/contacts/")) return contatoApagado ? r(400, { statusCode: 400, message: "Contact not found" }) : r(200, { contact: { id: C, firstName: "Maria", name: "Maria", phone: "+15125550123", tags: etiquetas } });
   if (m === "POST" && p === "/conversations/messages") {
@@ -141,7 +143,8 @@ function crmFalso(url: URL, init?: RequestInit): Response | Promise<Response> {
   }
   if (/\/conversations\/[^/]+\/messages/.test(p)) return r(200, { messages: { messages: historico } });
   if (p === "/conversations/search") return r(200, { conversations: [{ id: "conv-1" }] });
-  if (p === "/opportunities/search") return r(200, { opportunities: [] });
+  if (p === "/opportunities/search") return r(200, { opportunities: negocios });
+  if (p.endsWith("/free-slots")) return r(200, horarios);
   return r(200, {});
 }
 
@@ -149,9 +152,19 @@ let aoModelo = 0, resposta: Linha = {}, modeloFora = false;
 (globalThis as { fetch: typeof fetch }).fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
   if (url.host === "sb.fake") return banco(url, init);
-  if (url.host === "services.leadconnectorhq.com") return crmFalso(url, init);
+  if (url.host === "services.leadconnectorhq.com") {
+    idas.push(`${(init?.method || "GET").toUpperCase()} ${url.pathname}`);
+    if (crm === "lento" && !url.pathname.startsWith("/oauth/")) await new Promise((segue) => setTimeout(segue, 6_000));
+    return crmFalso(url, init);
+  }
+  if (url.host === "storage.googleapis.com") return new Response(new Uint8Array(4000), { status: 200, headers: { "content-type": "audio/ogg" } });
+  if (url.pathname.endsWith("/audio/transcriptions")) {
+    transcritos++;
+    return new Response(JSON.stringify({ text: "tenho quarenta anos e moro na Flórida", duration: 12 }), { status: 200, headers: { "content-type": "application/json" } });
+  }
   if (url.host === "api.anthropic.com") {
     aoModelo++;
+    aoModeloTexto = String(init?.body);
     if (modeloFora) return new Response(JSON.stringify({ type: "error", error: { type: "overloaded_error", message: "Overloaded" } }), { status: 529, headers: { "content-type": "application/json" } });
     return new Response(JSON.stringify({ id: "msg", type: "message", role: "assistant", model: "claude-sonnet-4-6", stop_reason: "tool_use", usage: { input_tokens: 10, output_tokens: 10 }, content: [{ type: "tool_use", id: "tu", name: "agent_response", input: resposta }] }), { status: 200, headers: { "content-type": "application/json" } });
   }
@@ -198,6 +211,7 @@ async function main() {
       ghl_company_tokens: [{ company_id: CO, access_token: "empresa-1", refresh_token: "r1", expires_in: 86399, updated_at: new Date().toISOString() }],
     };
     etiquetas = ["lead"]; historico = []; enviadas = []; idas = []; aoModelo = 0; contatoApagado = false; modeloFora = false;
+    prendeUm = null; negocios = []; horarios = {}; transcritos = 0;
     resposta = { message: ["Oi, Maria! Me conta, qual a sua idade?"], should_send_message: true, actions: [], internal_notes: "", collected_data: {}, conversation_status: "active" };
   };
   const chega = (texto: string, p: { agente?: string; contato?: string; conta?: string } = {}) => {
@@ -209,7 +223,7 @@ async function main() {
     historico.push({ id: `lead-${seq}`, direction: "inbound", body: texto, dateAdded: em, messageType: "TYPE_CUSTOM_SMS", source: "app" });
   };
   /**
-   * Para o CRM travado: o relógio anda junto com as esperas longas, cem vezes mais rápido. Devolve
+   * Para o CRM travado: o relógio anda junto com as esperas de 4 s ou mais, cem vezes mais rápido. Devolve
    * quantos segundos o código ficou preso (a função morre aos 60 s e leva a mensagem junto).
    */
   const preso = async (f: () => Promise<unknown>): Promise<number> => {
@@ -217,7 +231,7 @@ async function main() {
     let rodando = true; // o pedido abandonado continua no ar: ele não mexe no relógio da cena seguinte
     globalThis.setTimeout = ((g: () => void, ms = 0) => {
       const vence = agoraFixo + ms;
-      return ms < 10_000 ? espera(g, 0) : espera(() => { if (rodando) agoraFixo = Math.max(agoraFixo, vence); g(); }, ms / 100);
+      return ms < 4_000 ? espera(g, 0) : espera(() => { if (rodando) agoraFixo = Math.max(agoraFixo, vence); g(); }, ms / 100);
     }) as typeof setTimeout;
     try { await f(); } finally { rodando = false; globalThis.setTimeout = antes; }
     return Math.round((agoraFixo - inicio) / 1000);
@@ -321,7 +335,11 @@ async function main() {
     t("equipe pelo celular, espelhada como integração", ve([entrou(0), m(20, { source: "api" })]) !== null);
     t("🔴 a equipe respondeu e o lead falou por último com ela: a conversa é da equipe", ve([entrou(0), m(60, {}), entrou(65 * 60)]) !== null);
     t("🔴 auto-resposta do WhatsApp 2 s depois do lead não é a equipe", ve([entrou(0), m(2 / 60, { body: "Olá! Já te respondemos." })]) === null);
-    t("   nem esconde a pessoa que respondeu antes dela", ve([entrou(0), m(20, {}), entrou(1500), m(1502 / 60, { body: "Olá! Já te respondemos." })]) === em(1200));
+    const robo = { body: "Olá! Já te respondemos." };
+    t("   nem quando se repete a cada mensagem do lead", ve([entrou(0), m(2 / 60, robo), entrou(1500), m(1502 / 60, robo)]) === null);
+    t("   nem esconde a pessoa que respondeu antes dela", ve([entrou(0), m(2 / 60, robo), m(20, {}), entrou(1500), m(1502 / 60, robo)]) === em(1200));
+    t("🔴 a equipe responde em 9 s um \"alguém aí?\": é gente, não auto-resposta", ve([entrou(0), entrou(3600), m(3609 / 60, {})]) === em(3609));
+    t("   o lead manda duas seguidas e o robô responde às duas: continua robô", ve([entrou(0), entrou(6), m(8 / 60, robo)]) === null);
     t("🔴 religaram a IA na mão depois da equipe: a IA atende", ve([entrou(0), m(20, {})], { religadaEmMs: lead.getTime() + 30 * 60_000 }) === null);
     t("   religada ANTES da resposta da equipe não vale", ve([entrou(0), m(20, {})], { religadaEmMs: lead.getTime() + 10 * 60_000 }) !== null);
     t("tropeço de poucos minutos: vale a regra de todo dia", ve([entrou(0), m(3, {})], { agora: new RealDate(lead.getTime() + 5 * 60_000) }) === null);
@@ -395,6 +413,20 @@ async function main() {
     await roda(); poeCrm("ok"); await roda("2026-12-19T12:00:00-05:00"); await roda("2026-12-19T12:06:00-05:00");
     t("🔴 o lead respondeu à equipe durante a queda: a IA não se mete", enviadas.length === 0 && db.message_queue.every((l) => l.status === "completed"), { enviadas, f: db.message_queue.map((l) => l.status) });
 
+    hora("2026-12-19T10:00:00-05:00"); cena(); poeCrm("chave"); chega("Quero uma cotação"); await roda();
+    hora("2026-12-19T11:00:00-05:00"); chega("Oi, alguém aí?"); sai("2026-12-19T11:00:09-05:00", "Oi Maria, aqui é a Carla, já te passo", { source: "api" });
+    poeCrm("ok"); await roda("2026-12-19T13:00:00-05:00");
+    t("🔴 a equipe respondeu em 9 s pelo celular: a IA não entra por cima", enviadas.length === 0 && db.message_queue.every((l) => l.status === "completed"), { enviadas, log: db.execution_log.map((l) => l.action_type) });
+
+    for (const falha of ["historico_travado", "so_historico"] as Estado[]) {
+      hora("2026-12-19T10:00:00-05:00"); cena(); poeCrm("chave"); chega("Quanto custa?"); await roda();
+      sai("2026-12-19T11:00:00-05:00", "Oi Maria, aqui é a Carla, fica 89 por mês");
+      poeCrm(falha); hora("2026-12-19T13:00:00-05:00"); await preso(() => roda());
+      const esperou = fila().status === "pending" && daqui(fila().process_after) === 60 && aoModelo === 0;
+      poeCrm("ok"); await roda("2026-12-19T13:02:00-05:00");
+      t(`🔴 o CRM volta sem o histórico (${falha}): espera por ele, vê que a equipe atendeu e cala`, esperou && enviadas.length === 0 && fila().status === "completed", { esperou, enviadas, f: fila(), log: db.execution_log.map((l) => [l.action_type, l.action_payload]) });
+    }
+
     hora("2026-12-19T10:00:00-05:00"); cena(); poeCrm("api"); chega("Oi, quero uma cotação"); sai("2026-12-19T10:00:02-05:00", "Olá! Recebemos sua mensagem."); await roda("2026-12-19T10:00:17-05:00");
     poeCrm("ok"); await roda("2026-12-19T10:01:20-05:00");
     t("🔴 auto-resposta da conta + um minuto de CRM fora: a IA responde e a conversa não é pausada", enviadas.length === 1 && !db.conversation_state[0]?.ai_paused_at, { enviadas, cs: db.conversation_state });
@@ -441,7 +473,67 @@ async function main() {
     t("só a agenda travou: conversa segue sem os horários, como já era quando ela falhava", s === 10 && enviadas.length === 1 && fila().status === "completed" && registros("crm_fora_adiado").length === 0, { s, enviadas, log: db.execution_log.map((l) => [l.action_type, l.error_message]) });
   }
 
-  console.log("\n10) O que não é queda não segura ninguém na fila");
+  {
+    hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, "lead", { lead_history_config: { enabled: true, messages_count: 20, include_notes: true, include_tags: true, include_opportunities: true } })]); poeCrm("memoria_travada"); chega("Oi");
+    const s = await preso(() => roda());
+    t("🔴 as notas e a lista de reuniões travaram: responde sem elas, antes de a função morrer", s === 20 && enviadas.length === 1 && fila().status === "completed", { s, enviadas, log: db.execution_log.map((l) => [l.action_type, l.error_message]) });
+  }
+
+  console.log("\n10) Um pedido só não volta, e o CRM funciona");
+  {
+    const FORA = { version: 2, match: "all", groups: [{ id: "g1", match: "any", rules: [{ id: "r1", type: "tag", tag: "lead" }] }, { id: "g2", match: "all", rules: [{ id: "x1", type: "tag", tag: "cliente", negate: true }] }] };
+    const emConversa = () => db.conversation_state.push({ agent_id: VENDAS, location_id: LOC, contact_id: C, conversation_id: "conv-1", status: "active", message_count: 4, collected_data: {}, ai_paused_at: null, last_ai_response_at: "2026-12-15T15:00:00Z" });
+    const calam: Array<[string, Linha, RegExp, string, () => void]> = [
+      ["cliente com etiqueta de exclusão", { activation_mode: "trigger_once", targeting_rules: FORA }, /^\/contacts\//, "targeting_skip", () => { etiquetas = ["lead", "cliente"]; emConversa(); }],
+      ["negócio já fechado no funil", {}, /^\/opportunities\/search/, "opp_closed_skip", () => { negocios = [{ id: "n1", status: "won", pipelineId: "p", pipelineStageId: "s" }]; emConversa(); }],
+      ["entrada que é da automação", { entry_by_automation: true, entry_by_automation_tag: "lead" }, /^\/contacts\//, "entry_suppressed", () => {}],
+    ];
+    for (const [nome, extra, rota, motivo, prepara] of calam) {
+      hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, null, extra)]); poeCrm("ok"); prepara(); chega("Oi, tudo bem?"); prendeUm = rota;
+      const s = await preso(() => roda());
+      t(`🔴 ${nome}: a IA continua calada, 4 s depois`, s === 4 && prendeUm === null && enviadas.length === 0 && fila().status === "completed" && registros(motivo).length === 1, { s, enviadas, log: db.execution_log.map((l) => [l.action_type, l.action_payload]) });
+    }
+    const COM_AGENDA = { calendar_id: "cal-1", objective: "qualification_and_booking" };
+    hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, "lead", COM_AGENDA)]); poeCrm("ok"); chega("Que horas vocês têm segunda?");
+    horarios = { "2026-12-21": { slots: ["2026-12-21T14:00:00-05:00"] } }; prendeUm = /\/free-slots$/;
+    let s = await preso(() => roda());
+    t("🔴 a agenda: os horários chegam à IA mesmo assim", s === 4 && enviadas.length === 1 && aoModeloTexto.includes("Monday, December 21: 2:00 PM"), { s, enviadas });
+
+    hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, null, COM_AGENDA)]); poeCrm("lento"); chega("Oi");
+    s = await preso(() => roda());
+    t("🔴 CRM lento, 6 s em cada leitura: responde, e não vira queda", enviadas.length === 1 && fila().status === "completed" && registros("crm_fora_adiado").length === 0, { s, enviadas, log: db.execution_log.map((l) => [l.action_type, l.action_payload]) });
+
+    const { GHLClient, COM_O_LEAD_ESPERANDO } = await import("@/lib/ghl/client");
+    const conta = async (estado: Estado, f: (c: InstanceType<typeof GHLClient>) => Promise<unknown>, uma = false) => {
+      cena(); poeCrm(estado); if (uma) prendeUm = /SO-ESTE/;
+      const c = new GHLClient(CO, LOC, COM_O_LEAD_ESPERANDO);
+      let deu = true; const seg = await preso(async () => { await calado(() => f(c)).catch(() => { deu = false; }); });
+      return { deu, seg, n: idas.filter((x) => /SO-ESTE|^POST \/conversations/.test(x)).length };
+    };
+    const ler = (c: InstanceType<typeof GHLClient>) => c.get("/contacts/SO-ESTE");
+    t("no dia a dia é um pedido só", JSON.stringify(await conta("ok", ler)) === '{"deu":true,"seg":0,"n":1}');
+    t("o primeiro não volta: o segundo, 4 s depois, resolve", JSON.stringify(await conta("ok", ler, true)) === '{"deu":true,"seg":4,"n":2}');
+    t("lento (6 s): vale o primeiro, sem esperar o segundo", JSON.stringify(await conta("lento", ler)) === '{"deu":true,"seg":6,"n":2}');
+    const escreve = await conta("lento", (c) => c.post("/conversations/messages", { message: "oi" }));
+    t("envio nunca sai em dobro", escreve.deu && escreve.n === 1 && enviadas.length === 1, escreve);
+  }
+
+  console.log("\n11) Só o histórico da conversa continua ruim");
+  {
+    hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, null, { enable_audio_transcription: true })]); poeCrm("historico_travado");
+    chega("[audio]"); Object.assign(fila(), { audio_url: "https://storage.googleapis.com/x/voz.ogg", audio_mime_type: "audio/ogg" });
+    const voltas: string[] = [];
+    for (let i = 0; i < 20 && fila().status !== "completed"; i++) {
+      agoraFixo = Math.max(agoraFixo, RealDate.parse(String(fila().process_after)) + 5_000);
+      voltas.push(new Date().toISOString().slice(14, 19)); await preso(() => roda());
+    }
+    const cobrados = Object.entries(db).filter(([k]) => /usage/.test(k)).flatMap(([, l]) => l).filter((l) => l.action_type === "audio_transcription").length;
+    const espera5 = (agoraFixo - RealDate.parse("2026-12-19T10:00:00-05:00")) / 60_000;
+    t("🔴 responde depois de uns 5 minutos, e não de 48 horas", enviadas.length === 1 && espera5 >= 5 && espera5 < 8, { espera5, voltas, enviadas, f: fila() });
+    t("🔴 o áudio é transcrito e cobrado uma vez só", transcritos === 1 && cobrados === 1 && aoModeloTexto.includes("quarenta anos"), { transcritos, cobrados });
+  }
+
+  console.log("\n12) O que não é queda não segura ninguém na fila");
   {
     hora("2026-12-19T10:00:00-05:00"); cena(); poeCrm("inativa"); chega("Oi"); await roda();
     t("conta inativa no CRM: sai pelo caminho de antes", registros("crm_fora_adiado").length === 0 && fila().status !== "pending", { fila: fila(), log: db.execution_log.map((l) => l.action_type) });
@@ -449,7 +541,7 @@ async function main() {
     t("CRM no ar: responde na hora, com uma chave de conta só", r.processed === 1 && r.adiadas === 0 && enviadas.length === 1 && idas.filter((x) => x.includes("locationToken")).length === 1, { r, idas });
   }
 
-  console.log("\n11) Três contas na mesma queda, e quem passa de 48 h");
+  console.log("\n13) Três contas na mesma queda, e quem passa de 48 h");
   {
     hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, "lead"), agente("ag-2", LOC2, "lead"), agente("ag-3", LOC3, "lead")]); poeCrm("chave");
     chega("a", { contato: "C1" }); chega("b", { contato: "C2", conta: LOC2, agente: "ag-2" }); chega("c", { contato: "C3", conta: LOC3, agente: "ag-3" });
@@ -485,7 +577,7 @@ async function main() {
     return (await (r as Response).json()) as Linha;
   };
 
-  console.log("\n12) Webhook: lead que já tinha escrito antes não some durante a queda");
+  console.log("\n14) Webhook: lead que já tinha escrito antes não some durante a queda");
   {
     const antigo = (contato: string) => db.message_queue.push({ id: `old-${++seq}`, agent_id: VENDAS, location_id: LOC, contact_id: contato, message_direction: "inbound", status: "completed", received_at: "2026-12-10T12:00:00Z", created_at: "2026-12-10T12:00:00Z", message_body: "Oi" });
     const nova = (contato: string) => db.message_queue.find((l) => l.contact_id === contato && l.status === "pending");
@@ -504,7 +596,7 @@ async function main() {
     }
   }
 
-  console.log("\n13) Follow-up agendado durante a queda");
+  console.log("\n15) Follow-up agendado durante a queda");
   {
     const toque = () => {
       db.conversation_state.push({ agent_id: VENDAS, contact_id: C, location_id: LOC, conversation_id: "conv-1", status: "active", collected_data: {}, ai_paused_at: null });
@@ -516,6 +608,9 @@ async function main() {
     t("🔴 o toque volta para a fila em 15 min, e não como falha", fu().status === "pending" && daqui(fu().scheduled_at) === 900, fu());
     hora("2026-12-19T10:00:00-05:00"); cena(); toque(); poeCrm("tudo_travado"); const s = await preso(anda);
     t("🔴 CRM travado: o toque também espera 15 min, sem prender o lote", s === 10 && fu().status === "pending" && daqui(fu().scheduled_at) === 900, { s, f: fu() });
+    hora("2026-12-19T10:00:00-05:00"); cena(); toque(); db.scheduled_followups.push({ ...fu(), id: "fu-2", attempt_number: 2, scheduled_at: new RealDate("2026-12-19T10:50:00-05:00").toISOString() }); poeCrm("ok"); prendeUm = /^\/contacts\//;
+    const s1 = await preso(anda);
+    t("🔴 um pedido só não volta, com o próximo toque a 50 min: este sai normalmente", s1 === 4 && fu().status === "sent" && enviadas.length === 1, { s1, enviadas, f: db.scheduled_followups });
     hora("2026-12-19T20:50:00-05:00"); cena(); toque(); poeCrm("chave"); await anda();
     t("perto das 21h: só na manhã seguinte", fu().status === "pending" && fu().scheduled_at === "2026-12-20T13:00:00.000Z", fu());
     hora("2026-12-19T10:00:00-05:00"); cena(); toque(); poeCrm("chave"); noMeio = () => { fu().status = "cancelled"; }; await anda();
@@ -538,7 +633,7 @@ async function main() {
     t("sequência com mais de 30 dias não fica voltando para sempre", fu().status === "failed", fu());
   }
 
-  console.log("\n14) O lead escreveu de novo antes de a mensagem da queda sair");
+  console.log("\n16) O lead escreveu de novo antes de a mensagem da queda sair");
   {
     hora("2026-12-19T21:20:00-05:00"); cena([agente(VENDAS, LOC, "lead"), agente(RECRUTA, LOC, "vaga")]); etiquetas = ["vaga"]; poeCrm("chave"); chega("Vi a vaga de vocês"); await roda();
     hora("2026-12-19T22:50:00-05:00"); poeCrm("ok"); await roda();
@@ -577,7 +672,14 @@ async function main() {
     t("   e às 8h não sai a segunda resposta", enviadas.length === 1 && fila().status === "completed", { enviadas });
   }
 
-  console.log("\n15) Agente cuja entrada é da automação (Jussara, Bruno)");
+  console.log("\n17) Agente cuja entrada é da automação (Jussara, Bruno)");
+  for (const regra of ["lead", null]) {
+    hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, regra, { entry_by_automation: true })]); poeCrm("api"); chega("Oi, vi o anúncio"); await roda("2026-12-19T10:00:17-05:00");
+    sai("2026-12-19T10:00:20-05:00", "Oi! Aqui é a Bia. Me conta sua idade?", { source: "workflow" });
+    hora("2026-12-19T10:00:25-05:00"); chega("Tenho 40 anos, quanto fica?"); for (const l of db.message_queue) if (l.status === "pending") l.process_after = new RealDate(agoraFixo + 15_000).toISOString();
+    poeCrm("ok"); for (const h of ["10:00:42", "10:01:20", "10:02:30"]) await roda(`2026-12-19T${h}-05:00`);
+    t(`🔴 duas mensagens em 25 s e um tropeço do CRM na primeira (${regra ? "com" : "sem"} regra): a IA responde uma vez`, enviadas.length === 1 && db.message_queue.every((l) => l.status === "completed"), { enviadas, log: db.execution_log.map((l) => l.action_type) });
+  }
   for (const falha of ["chave", "api"] as Estado[]) {
     hora("2026-12-19T10:00:00-05:00"); cena([agente(VENDAS, LOC, "lead", { entry_by_automation: true })]); poeCrm(falha); chega("Vim pelo anúncio, quero saber mais");
     sai("2026-12-19T10:00:03-05:00", "Oi! Bem-vinda. Me manda nome, idade e estado, por favor.", { source: "workflow" });
@@ -590,7 +692,7 @@ async function main() {
     t("   só a entrada na fila: continua sendo da automação, a IA não fala", enviadas.length === 0 && fila().status === "completed", { enviadas, log: db.execution_log.map((l) => l.action_type) });
   }
 
-  console.log("\n16) Identificadores da GHL com quebra de linha");
+  console.log("\n18) Identificadores da GHL com quebra de linha");
   t("os três chegam limpos ao código", process.env.GHL_CLIENT_ID === "cliente-1" && process.env.GHL_MARKETPLACE_APP_ID === "app-1" && process.env.GHL_BILLING_METER_ID === "meter-1");
   t("flag liga/desliga não é tocada", process.env.BULK_SEQUENCES_ENABLED === "1\n");
 

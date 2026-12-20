@@ -80,7 +80,7 @@ async function isSparkbotHub(locationId: string | undefined): Promise<boolean> {
     return false;
   }
 }
-import { GHLClient } from "@/lib/ghl/client";
+import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { LIMITE_DA_LEITURA_MS } from "@/lib/ghl/crm-fora";
 import { withDeadline } from "@/lib/utils/deadline";
 import { regraQueDesliga, descreveRegra, type ContatoParaRegras } from "@/lib/queue/deactivation";
@@ -1090,7 +1090,7 @@ async function checkDeactivationRules(
   if (rules.length === 0) return false;
 
   try {
-    const client = new GHLClient(companyId, locationId);
+    const client = new GHLClient(companyId, locationId, COM_O_LEAD_ESPERANDO);
     // H141: com limite, para um CRM travado não matar o webhook antes de a mensagem entrar na fila.
     const contact = await withDeadline(client.get<{ contact: ContatoParaRegras }>(`/contacts/${contactId}`), LIMITE_DA_LEITURA_MS, "contato");
     // H89: a decisão em si vive em queue/deactivation.ts, compartilhada com o
