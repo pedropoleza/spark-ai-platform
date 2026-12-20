@@ -8,6 +8,7 @@
  * Não toca rede: qualquer fetch fora dos falsos lança.
  *   npx tsx scripts/test-h140-turno-completo.ts
  */
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
 Object.assign(process.env, {
@@ -36,8 +37,9 @@ const CT = "America/Chicago", ET = "America/New_York";
 const req = createRequire(process.cwd() + "/package.json");
 
 async function main() {
+  let sessaoDoCliente = "";
   const nh = req("next/headers");
-  Object.defineProperty(nh, "cookies", { value: async () => ({ get: () => undefined, getAll: () => [], set() {} }), configurable: true, writable: true });
+  Object.defineProperty(nh, "cookies", { value: async () => ({ get: (n: string) => (n === "spark_session" && sessaoDoCliente ? { value: sessaoDoCliente } : undefined), getAll: () => [], set() {} }), configurable: true, writable: true });
   const { GHLClient } = await import("@/lib/ghl/client");
   const { assinarTokenAlves, ALVES_COOKIE, ALVES_LOCATION_ID: LOC } = await import("@/lib/alves-lab/auth");
   const { NextRequest } = req("next/server");
@@ -314,6 +316,15 @@ async function main() {
   mensagensDoLab = [];
   const provando = await noLab("quero marcar", { preferred_time_slot: "soonest", slot_min_notice_minutes: 300, sync_contact_timezone: true });
   t("e com config_override dá para medir antes de ligar, com a folga pedida", provando.r.quanto_antes?.length === 2 && doDia(provando.prompt).startsWith("Thursday, December 17: 6:00 PM"), { r: provando.r, dia: doDia(provando.prompt) });
+  const EM_TESTE = "TEXTO EM TESTE\n- uma";
+  const provaTexto = await noLab("quero marcar", { preferred_time_slot: "soonest", como_propor: EM_TESTE });
+  t("como_propor troca só o texto de como propor, no mesmo lugar", provaTexto.prompt.includes(`\n\n${EM_TESTE}\nCopie da lista o dia da semana`) && !provaTexto.prompt.includes("QUANTO ANTES") && doDia(provaTexto.prompt) === doDia((await noLab("quero marcar", { preferred_time_slot: "soonest" })).prompt), provaTexto.prompt.slice(-1500));
+  const { SignJWT } = req("jose") as typeof import("jose");
+  sessaoDoCliente = await new SignJWT({ userId: "u-cliente", companyId: "fake", locationId: LOC, locationName: "x", isAdmin: false }).setProtectedHeader({ alg: "HS256" }).setExpirationTime(4102444800).sign(new TextEncoder().encode("fake"));
+  const doCliente = await noLab("quero marcar", { preferred_time_slot: "soonest", como_propor: EM_TESTE });
+  sessaoDoCliente = "";
+  t("quem não é do laboratório nem admin não troca nada", doCliente.prompt.includes("HORÁRIOS DISPONÍVEIS") && !doCliente.prompt.includes("TEXTO EM TESTE"), { p: doCliente.prompt.slice(-600), r: doCliente.r });
+  t("a produção não tem como receber esse texto", !readFileSync("src/lib/queue/queue-processor.ts", "utf-8").includes("comoProporLab"));
   novo({ dito: { state: "Florida" } });
   mensagensDoLab.push({ session_id: "s1", role: "agent", content: "Fechado!", metadata: { actions: [{ type: "book_appointment", start_time: "2026-12-18T14:00:00-05:00" }] }, created_at: new Date(Date.now() - 60_000).toISOString() });
   cfg = { ...base, ...LIGADO };

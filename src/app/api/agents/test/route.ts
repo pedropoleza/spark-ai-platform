@@ -157,6 +157,10 @@ export async function POST(request: NextRequest) {
     }
     return out as typeof configSalva;
   })();
+  // O texto que diz ao modelo como propor horário é escrito pelo código, não pela config. Medir uma
+  // redação nova em outro lugar do prompt dá outro resultado; por aqui ela entra no lugar certo.
+  const comoPropor = (overrideBruto as { como_propor?: unknown } | null | undefined)?.como_propor;
+  const comoProporLab = podeSobrescrever && typeof comoPropor === "string" ? comoPropor : null;
 
   // ==========================================================================
   // 1. RESOLVER SESSÃO: usar a fornecida ou criar uma nova.
@@ -582,6 +586,7 @@ export async function POST(request: NextRequest) {
     fusoLead: fusoLeadTeste,
     formatoData: formatoDataDoAgente(config.personality),
     quantoAntes: quantoAntesTeste,
+    comoProporLab,
     ausenciaLead: agendaAusenciaTeste
       ? { rotulo: agendaAusenciaTeste.rotulo || null, semVolta: agendaAusenciaTeste.semVolta }
       : null,
