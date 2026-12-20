@@ -48,7 +48,7 @@ async function main() {
   let cfg: Linha = {}, conv: Linha = {}, contato: Linha = {}, livres: Record<string, { slots: string[] }> = {};
   let historico: Linha[] = [], log: Linha[] = [], mensagensDoLab: Linha[] = [], sessao: Linha = {};
   let passos: Passo[] = [], aoModelo: string[] = [], respostas: Linha[] = [];
-  let corpo = "", claimou = false;
+  let corpo = "", claimou = false, reunioes: Linha[] = [];
   let putDoFuso: "ok" | "falha" | "mudo" = "ok";
 
   const proto = GHLClient.prototype as unknown as Record<string, (p: string, b?: Linha) => Promise<unknown>>;
@@ -61,7 +61,7 @@ async function main() {
     }
     if (/\/conversations\/[^/]+\/messages/.test(p)) return { messages: { messages: historico } };
     if (p.startsWith("/conversations/search")) return { conversations: [] };
-    if (p.endsWith("/appointments")) return { events: [] };
+    if (p.endsWith("/appointments")) return { events: reunioes };
     return {};
   };
   for (const m of ["post", "put", "delete"]) {
@@ -210,7 +210,10 @@ async function main() {
     novo({ dito: { state: "Texas" } }); saiu("2026-12-17T11:50:00-05:00", ...bolhas);
     const b = await turno("2026-12-17T12:25:00-05:00", "a primeira", marca("2026-12-17T14:00:00-05:00"));
     t(`o horário que oferecemos é aceito: ${nome}`, !!b.inicio?.startsWith("2026-12-17T14:00"), { inicio: b.inicio, dia: doDia(b.prompt), erros: b.erros });
-    t("e o modelo lê a última oferta, porque as mais próximas já são outras", b.prompt.includes("1) quinta-feira, 17 de dezembro, às 1:30 da tarde no seu horário (2:30 PM ET)") && b.prompt.includes("DA SUA ÚLTIMA OFERTA ainda está livre: quinta-feira, 17 de dezembro, às 1 da tarde no seu horário (2 PM ET); quinta-feira, 17 de dezembro, às 6 da noite no seu horário (7 PM ET)"), b.prompt.match(/REUNIÃO O QUANTO ANTES[\s\S]{0,700}/)?.[0]);
+    const [das1, das6] = ["quinta-feira, 17 de dezembro, às 1 da tarde no seu horário (2 PM ET)", "quinta-feira, 17 de dezembro, às 6 da noite no seu horário (7 PM ET)"];
+    // H142: ligadas por "ou", a oferta tem ordem; em lista fica o lembrete.
+    const lembra = nome === "lista com marcador" ? `DA SUA ÚLTIMA OFERTA ainda está livre: ${das1}; ${das6}` : `- "a primeira" = ${das1}, start_time 2026-12-17T14:00:00-05:00\n- "a segunda" = ${das6}, start_time 2026-12-17T19:00:00-05:00\nSe ele escolheu um dos dois, agende exatamente esse`;
+    t("e o modelo lê a última oferta, porque as mais próximas já são outras", b.prompt.includes("1) quinta-feira, 17 de dezembro, às 1:30 da tarde no seu horário (2:30 PM ET)") && b.prompt.includes(lembra), b.prompt.match(/(SUA ÚLTIMA MENSAGEM|REUNIÃO O QUANTO ANTES)[\s\S]{0,700}/)?.[0]);
     t("o fuso é gravado ANTES do agendamento", b.fuso >= 0 && b.fuso < b.agendou, passos.map((s) => `${s.m} ${s.p}`));
   }
   novo({ dito: { state: "Florida" } });
@@ -284,8 +287,30 @@ async function main() {
   const i3 = await turno("2026-12-17T11:50:00-05:00", "ok, obrigada", {});
   t("conversa já agendada não recebe as 2 opções", i3.chamadas === 0 || !i3.prompt.includes("QUANTO ANTES"), i3.prompt.match(/REUNIÃO O QUANTO ANTES[\s\S]{0,200}/)?.[0]);
 
+  // H142: reunião marcada na mão pela equipe. O horário dela saiu da agenda, e a IA dizia ao lead que
+  // "a primeira" já não dava. (O histórico do lead fica 5 min em memória: o relógio aqui só anda.)
+  const semAs14 = { ...AGENDA, ...dia("2026-12-18", ["09:00", "10:00", "19:00"]) };
+  const daSexta = "Tem amanhã, 12/18, às 2 da tarde ET ou às 7 da noite ET. Qual fica melhor?";
+  const naSexta = async (quando: string, marcadas: Linha[], agenda: typeof livres) => {
+    reunioes = marcadas; novo({ dito: { state: "Florida" } }); saiu("2026-12-17T16:40:00-05:00", daSexta);
+    const config = { ...LIGADO, lead_history_config: { enabled: true, messages_count: 20, include_notes: false, include_opportunities: false, include_tags: false } };
+    const r = await turno(quando, "a primeira, tá confirmado?", {}, { livres: agenda, config });
+    return { chamadas: r.chamadas, ordem: r.prompt.match(/SUA ÚLTIMA MENSAGEM[\s\S]{0,200}/)?.[0] ?? null, quantoAntes: r.prompt.includes("QUANTO ANTES") };
+  };
+  const j0 = await naSexta("2026-12-17T17:00:00-05:00", [], semAs14);
+  const j1 = await naSexta("2026-12-17T17:10:00-05:00", [{ id: "ap9", startTime: "2026-12-18T14:00:00-05:00", title: "Zoom - Ana", appointmentStatus: "confirmed" }], semAs14);
+  t("a equipe já marcou na mão: nem ordem nem as 2 opções", !!j0.ordem?.includes('- "a primeira" = já não está livre') && j1.chamadas === 1 && j1.ordem === null && !j1.quantoAntes, { j0, j1 });
+  const j3 = await naSexta("2026-12-17T17:20:00-05:00", [{ id: "ap8", startTime: "2026-12-10T14:00:00-05:00", title: "Zoom - Ana", appointmentStatus: "showed" }], AGENDA);
+  t("reunião que já passou não conta", !!j3.ordem?.includes('- "a primeira" = sexta-feira, 18 de dezembro, às 2 da tarde ET') && j3.quantoAntes, j3);
+  reunioes = [];
+  // Ele escreveu "a segunda" lendo a 1ª oferta; a 2ª saiu 10 segundos depois da mensagem dele.
+  novo({ dito: { state: "Florida" } }); saiu("2026-12-17T12:50:00-05:00", "Tem hoje, 12/17, às 5 da tarde ET ou às 6 da noite ET. Qual fica melhor?");
+  entra("inbound", "oi", RealDate.parse("2026-12-17T12:59:00-05:00")); saiu("2026-12-17T12:59:40-05:00", "Tem hoje, 12/17, às 7 da noite ET ou às 9 da noite ET. Qual fica melhor?");
+  const j2 = (await turno("2026-12-17T13:00:00-05:00", "a segunda", {})).prompt;
+  t("oferta nossa que saiu depois da mensagem dele não conta", j2.includes('- "a segunda" = quinta-feira, 17 de dezembro, às 6 da noite ET'), j2.match(/SUA ÚLTIMA MENSAGEM[\s\S]{0,300}/)?.[0]);
+
   console.log("\n7) O laboratório mostra a mesma agenda da produção");
-  const linhas = (prompt: string) => prompt.split("\n").filter((l) => /^(Data\/hora agora|Agora no timezone|REUNIÃO O QUANTO|Ao PROPOR|\d\) |DA SUA ÚLTIMA|Os horários da SUA|Só use outros|O lead está em|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, |### .*(HORÁRIOS|AGENDA|FUSO DO LEAD|FORA|VIAJANDO))/.test(l));
+  const linhas = (prompt: string) => prompt.split("\n").filter((l) => /^(Data\/hora agora|Agora no timezone|REUNIÃO O QUANTO|Ao PROPOR|\d\) |SUA ÚLTIMA MENSAGEM|- (\"a |[12]ª opção)|Se ele escolheu|DA SUA ÚLTIMA|Os horários da SUA|Só use outros|O lead está em|(Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day, |### .*(HORÁRIOS|AGENDA|FUSO DO LEAD|FORA|VIAJANDO))/.test(l));
   const noLab = async (texto: string, override?: Linha) => {
     aoModelo = []; respostas = [monta({})];
     const { r, erros } = await calado(async () => (await laboratorio(new NextRequest("http://lab.local/api/agents/test", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ agent_id: BRUNA, message: texto, session_id: "s1", contact_id: C, config_override: override }) }))).json());
@@ -299,14 +324,21 @@ async function main() {
     ["formulário MT (Mato Grosso)", { contato: { state: "MT" } }, null, "ok"],
     ["contato em CT, Flórida", { contato: { timezone: CT }, dito: { state: "Florida" } }, null, "ok"],
     ["horário já oferecido", { dito: { state: "Florida" } }, OFERTA, "às 2"],
+    ["citou a nossa oferta", { dito: { state: "Florida" } }, OFERTA, "↩️ Reply menssage: Às 2 da tarde ET ou às 6 da noite ET?\n➡️ Message: a segunda"],
+    ["citou outra mensagem nossa", { dito: { state: "Florida" } }, OFERTA, "↩️ Reply menssage: Você prefere por Zoom ou por ligação?\n➡️ Message: a primeira"],
     ["lead viajando, volta amanhã", { dito: { state: "Florida" } }, null, "to viajando, volto amanhã"],
     ["a antecedência esvazia a lista", { dito: { state: "Florida" } }, null, "quero marcar", dia("2026-12-17", ["13:00", "13:30"])],
   ];
+  novo({ dito: { state: "Florida" } });
+  saiu("2026-12-16T15:00:00-05:00", "Oi, Ana! Conseguiu ver minha mensagem?"); saiu("2026-12-17T11:50:00-05:00", "Consigo amanhã às 10 da manhã ET ou hoje às 6 da noite ET. Qual fica melhor?");
+  const deDoisDias = [(await turno("2026-12-17T12:05:00-05:00", "a primeira", {})).prompt, (await noLab("a primeira")).prompt];
+  t("bolhas de dias diferentes: \"amanhã\" conta do dia em que saiu, nos dois", deDoisDias.every((p) => p.includes('- "a primeira" = sexta-feira, 18 de dezembro, às 10 da manhã ET, start_time 2026-12-18T10:00:00-05:00\n- "a segunda" = quinta-feira, 17 de dezembro, às 6 da noite ET, start_time 2026-12-17T18:00:00-05:00')), deDoisDias.map((p) => p.match(/(SUA ÚLTIMA MENSAGEM|DA SUA ÚLTIMA)[\s\S]{0,260}/)?.[0]));
   for (const [nome, mundo, antes, texto, agenda] of casos) {
     novo(mundo); if (antes) saiu(antes[0], ...antes.slice(1));
     const prod = linhas((await turno("2026-12-17T12:10:00-05:00", texto, {}, { livres: agenda })).prompt);
     const lab = await noLab(texto);
     const teste = linhas(lab.prompt);
+    if (antes) t(`${nome}: ${texto.includes("por ligação") ? "sem" : "com"} a ordem da oferta`, teste.some((l) => l.startsWith('- "a segunda" = ')) !== texto.includes("por ligação"), teste);
     t(`${nome} (${prod.length} linhas)`, prod.length >= 2 && prod.join("\n") === teste.join("\n"), { soProducao: prod.filter((l) => !teste.includes(l)), soLab: teste.filter((l) => !prod.includes(l)), erro: lab.r.error, erros: lab.erros.slice(0, 2) });
   }
   novo({ dito: { state: "Florida" } });

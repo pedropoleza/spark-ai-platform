@@ -24,7 +24,7 @@
 import { parseWeekdayPt } from "@/lib/account-assistant/weekday-guard";
 import { DATA_EXTENSO_SRC, diaEMes, mascararDatas, numeroDoMes } from "@/lib/queue/datas-lead";
 import { rotuloDoSlot } from "@/lib/queue/lead-day-guard";
-import type { FalaAnterior } from "@/lib/queue/escolha-de-horario";
+import { horasDitas, normalizarFala, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
 import { opcoesMaisProximas } from "@/lib/queue/quanto-antes";
 import { detectarFusoNoTexto, diferencaMinutos, horaFalada, horaEmIngles, horaMinutoNoFuso, mesmoFuso, siglaDoFuso } from "@/lib/queue/lead-timezone";
 
@@ -77,9 +77,9 @@ const RE_DIA = new RegExp(
   "giu",
 );
 
-// "às 3 da tarde" · "8 da noite" · "2 PM" · "2:30 PM" · "15h" · "15h30" · "15:30" · "meio-dia"
+// "às 3 da tarde" · "8 da noite" · "2 PM" · "2:30 PM" · "15h" · "15h30" · "15:30" · "8 e meia da manhã" · "meio-dia (e meia)"
 const RE_HORA =
-  /(?:(?<![\p{L}\d])[àa]s\s+)?\b(\d{1,2})(?:(?::(\d{2}))|h(\d{2})?(?![\p{L}\d]))?(?:\s*(am|pm|a\.m\.|p\.m\.|da\s+manh[ãa]|da\s+tarde|da\s+noite))?|\b(meio[-\s]dia)\b/giu;
+  /(?:(?<![\p{L}\d])[àa]s\s+)?\b(\d{1,2})(?:(?::(\d{2}))|h(\d{2})?(?![\p{L}\d]))?(\s+e\s+meia(?![\p{L}\d]|[-\s]noite))?(?:\s*(am|pm|a\.m\.|p\.m\.|da\s+manh[ãa]|da\s+tarde|da\s+noite))?|\b(meio[-\s]dia)\b(\s+e\s+meia(?![\p{L}\d]|[-\s]noite))?/giu;
 
 const RE_NEGACAO =
   /\b(n[ãa]o\s+(est[áa]|tenho|tem|temos|h[áa]|consigo|fica|d[áa]|vai\s+dar)|indispon[íi]ve|ocupad|lotad|j[áa]\s+(foi|est[áa]\s+(tomad|ocupad|preenchid))|sem\s+vaga|n[ãa]o\s+abriu)/iu;
@@ -124,6 +124,8 @@ export interface SlotOfferGuardResult {
   conferidas: number;
   /** ISO dos horários oferecidos que existem na agenda (para regras de período). */
   validas: string[];
+  /** Cada menção conferida, na ordem do texto: o dia dito e o horário livre que ela é (`iso` null = já não há; `dia` null = não dá para saber). */
+  mencoes: Array<{ iso: string | null; dia: Ymd | null }>;
 }
 
 export function lerDias(frase: string): MencaoDia[] {
@@ -164,17 +166,17 @@ export function lerHoras(frase: string): MencaoHora[] {
   const re = new RegExp(RE_HORA.source, "giu");
   let m: RegExpExecArray | null;
   while ((m = re.exec(semDatas)) !== null) {
-    if (m[5]) {
-      out.push({ inicio: m.index, fim: m.index + m[0].length, leituras: [12], min: 0 });
+    if (m[6]) {
+      out.push({ inicio: m.index, fim: m.index + m[0].length, leituras: [12], min: m[7] ? 30 : 0 });
       continue;
     }
     const h = parseInt(m[1], 10);
-    const min = parseInt(m[2] ?? m[3] ?? "0", 10) || 0;
-    const marcador = (m[4] || "").toLowerCase();
+    const min = parseInt(m[2] ?? m[3] ?? (m[4] ? "30" : "0"), 10) || 0;
+    const marcador = (m[5] || "").toLowerCase();
     const temAs = /^[àa]s\s/i.test(m[0]);
     const temH = /\d{1,2}h/i.test(m[0]);
     // Número solto ("10 a 20 anos", "30 minutos") não é hora.
-    if (!marcador && !temAs && !m[2] && !temH) continue;
+    if (!marcador && !temAs && !m[2] && !m[4] && !temH) continue;
     if (isNaN(h) || h > 23 || min > 59) continue;
     let leituras: number[];
     if (/p\.?m|tarde|noite/.test(marcador)) leituras = [h < 12 ? h + 12 : h];
@@ -268,6 +270,7 @@ export function conferirOfertasDeHorario(
   const correcoes: string[] = [];
   const invalidas: OfertaInvalida[] = [];
   const validas: string[] = [];
+  const mencoes: SlotOfferGuardResult["mencoes"] = [];
   let conferidas = 0;
 
   const messages = bolhas.map((bolha, bi) => {
@@ -304,12 +307,11 @@ export function conferirOfertasDeHorario(
         const isoData = candData ? existe(idx, candData, h.leituras, h.min, fusoTexto, fusoLista, agora) : null;
         if (isoData) {
           validas.push(isoData);
+          mencoes.push({ iso: isoData, dia: candData });
           continue;
         }
-        const candSemana =
-          dia.diaSemana !== null
-            ? proximasComDia(dia.diaSemana, hoje).find((c) => existe(idx, c, h.leituras, h.min, fusoTexto, fusoLista, agora)) ?? null
-            : null;
+        const proximas = dia.diaSemana !== null ? proximasComDia(dia.diaSemana, hoje) : [];
+        const candSemana = proximas.find((c) => existe(idx, c, h.leituras, h.min, fusoTexto, fusoLista, agora)) ?? null;
         const okSemana = !!candSemana;
         const isoSemana = candSemana ? existe(idx, candSemana, h.leituras, h.min, fusoTexto, fusoLista, agora) : null;
         const candRel = dia.relativo !== null ? somarDias(hoje, dia.relativo) : null;
@@ -318,6 +320,9 @@ export function conferirOfertasDeHorario(
 
         if (!dia.data && (okSemana || okRel)) {
           validas.push((isoSemana || isoRel)!);
+          // "Segunda às 9" sem data, livre só na outra semana: não dá para saber se é a mesma.
+          const outraSemana = !!isoSemana && candSemana !== proximas[0];
+          mencoes.push(outraSemana ? { iso: null, dia: null } : { iso: isoSemana || isoRel, dia: isoSemana ? candSemana : candRel });
           continue;
         }
         // H128 (caso real 21/11/2026): a lead disse "essa semana não posso", o modelo ofereceu
@@ -331,8 +336,10 @@ export function conferirOfertasDeHorario(
           trocas.push({ ini: f.ini + dia.dataInicio, fim: f.ini + dia.dataFim, novo });
           correcoes.push(`data "${f.txt.slice(dia.dataInicio, dia.dataFim)}" → "${novo}" (o dia da semana dito existe na agenda com essa hora)`);
           if (isoSemana) validas.push(isoSemana);
+          mencoes.push({ iso: isoSemana, dia: candSemana });
           continue;
         }
+        mencoes.push({ iso: null, dia: candData ?? candRel ?? proximas[0] ?? null });
         invalidas.push({ bolha: bi, trecho: f.txt.slice(Math.min(dia.inicio, h.inicio), Math.max(dia.fim, h.fim)).trim() });
       }
     }
@@ -346,7 +353,7 @@ export function conferirOfertasDeHorario(
     return texto;
   });
 
-  return { messages, correcoes, invalidas, conferidas, validas };
+  return { messages, correcoes, invalidas, conferidas, validas, mencoes };
 }
 
 /**
@@ -413,7 +420,8 @@ export function ofertaDeterministica(
  * `semDia` é o dia da fala que não diz nenhum ("Consigo sim! Às 2 ou às 6?"); null descarta.
  */
 function frasesComDia(texto: string, semDia: string | null): string[] {
-  const frases = texto.match(/[^.!?\n]+/g) ?? [];
+  // "7 p.m. ET": sem isto o ponto quebra a frase ali e a hora perde a tarde.
+  const frases = texto.replace(/(\d\s*[ap])\.m\.?/giu, "$1m").match(/[^.!?\n]+/g) ?? [];
   const dias = frases.map((f) => lerDias(f).map((d) => f.slice(d.inicio, d.fim)));
   return frases.flatMap((f, i) => {
     if (lerHoras(f).length === 0) return [];
@@ -466,6 +474,72 @@ export function ultimaOfertaLivre(
   return null;
 }
 
+/** Uma das opções da nossa última fala: `iso` null = já não está livre. `dia` é o dia dito. */
+interface OpcaoLida {
+  iso: string | null;
+  dia: Ymd;
+}
+
+/**
+ * H142: as duas opções da nossa última fala, na ordem em que o lead leu; null na dúvida. "A
+ * primeira" só tem sentido contra isto, e a ordem errada marca o horário errado. Por isso só vale
+ * a oferta sem nada a interpretar: dois horários ligados por "ou", nenhuma outra hora na fala
+ * inteira ("o das 6 acabou de ser preenchido, tenho às 8 ou às 9:30"), manhã ou noite ditas e, se
+ * o lead está em outro fuso, o horário da conta escrito em cada um ("(6 PM ET)").
+ */
+export function ordemDaOferta(
+  falas: readonly FalaAnterior[],
+  slotsIso: readonly string[],
+  fusoLista: string,
+  opts: LeituraDasFalas = {},
+): [OpcaoLida, OpcaoLida] | null {
+  const texto = falas[0]?.texto ?? "";
+  if (!RE_PISTA_OFERTA.test(texto)) return null;
+  const horas = lerHoras(texto);
+  // Cada opção tem uma hora, ou duas: "às 5 da tarde no seu horário (6 PM ET)" é um horário só.
+  const porOpcao = horas.length / 2;
+  if (porOpcao !== 1 && porOpcao !== 2) return null;
+  if (horas.some((h) => h.leituras.length > 1)) return null;
+  // "Às 5 da tarde, 6 ou 8 da noite" são três opções, e o "6" solto não é lido: ele conta da frase da 1ª hora em diante.
+  const inicioDaFrase = texto.slice(0, horas[0].inicio).search(/[^.!?\n]*$/);
+  const daFrase = texto.slice(inicioDaFrase, horas[horas.length - 1].fim);
+  if (horasDitas(normalizarFala(daFrase)).length !== horas.length) return null;
+  if (!/(?<![\p{L}])ou(?![\p{L}])/iu.test(texto.slice(horas[porOpcao - 1].fim, horas[porOpcao].inicio))) return null;
+  const { mencoes, correcoes } = relerFala(falas[0], slotsIso, fusoLista, opts, null);
+  if (mencoes.length !== horas.length || correcoes.length > 0) return null;
+  const opcoes = [mencoes[0], mencoes[porOpcao]];
+  if (mencoes.some(({ iso, dia }, i) => !dia || iso !== opcoes[i < porOpcao ? 0 : 1].iso)) return null;
+  // "Às 7 ou às 8, ou prefere segunda?" são três opções; "segunda ou terça, às 2 ou às 7", quatro. E em
+  // "às 10 de segunda ou às 2 de terça" a hora vai com o dia errado. Nos três sobra um dia sem opção.
+  // O dia dito antes, em outra frase ("Quarta não tem."), só conta se a da oferta não diz nenhum.
+  const diasDe = (t: string) => lerDias(opts.ler ? opts.ler(t) : t);
+  const daOferta = diasDe(texto.slice(inicioDaFrase));
+  const dias = daOferta.length > 0 ? daOferta : diasDe(texto);
+  const saiu = falas[0].em && !isNaN(Date.parse(falas[0].em)) ? new Date(falas[0].em) : (opts.agora ?? new Date());
+  const ehODia = (d: MencaoDia, { dia }: { dia: Ymd | null }) =>
+    d.data ? d.data.d === dia!.d && d.data.m === dia!.m
+    : d.relativo !== null ? chave(somarDias(ymdNoFuso(saiu, fusoLista), d.relativo), 0, 0) === chave(dia!, 0, 0)
+    : d.diaSemana === diaDaSemana(dia!);
+  if (dias.some((d) => !opcoes.some((o) => ehODia(d, o)))) return null;
+  // "Quinta da semana que vem" sem a data escrita: não dá para saber qual.
+  if (!dias.some((d) => d.data) && /que\s+vem|pr[óo]xim[ao]|(?<![\p{L}])outr[ao](?![\p{L}])|seguinte/iu.test(daFrase)) return null;
+  // "Antes das 5 ou depois das 7?" pergunta a preferência, não oferece horário.
+  if (horas.some((h) => /(?:antes|depois|partir|at[ée])\s+(?:d?[aeo]s?\s*)?$/iu.test(texto.slice(0, h.inicio)))) return null;
+  // As duas já saíram da lista, ou são o mesmo horário: não há ordem a contar.
+  if (opcoes[0].iso === opcoes[1].iso) return null;
+  const noFusoDaConta = (h: MencaoHora) => texto.slice(h.fim).replace(/^[\s,(]+/, "").startsWith(siglaDoFuso(fusoLista));
+  const outroFuso = [opts.fusoLead, detectarFusoNoTexto(texto)?.tz].some((tz) => !!tz && !mesmoFuso(tz, fusoLista, new Date(opcoes[0].iso ?? opcoes[1].iso!)));
+  if ((outroFuso || RE_SEU_HORARIO.test(texto)) && ![horas[porOpcao - 1], horas[horas.length - 1]].every(noFusoDaConta)) return null;
+  return opcoes as [OpcaoLida, OpcaoLida];
+}
+
+interface OpcaoDaOrdem {
+  fala: string | null;
+  /** O start_time dela. Sem ele, para o lead da Califórnia "a primeira" virava a primeira da lista. */
+  iso: string | null;
+  segundaFeira: boolean;
+}
+
 /** O que o turno de um agente do quanto antes sabe sobre a oferta (prompt e guarda). */
 export interface QuantoAntes {
   /** A lista começa nesse tanto de minutos depois de agora. */
@@ -474,6 +548,8 @@ export interface QuantoAntes {
   opcoes: string[];
   /** Da última oferta, o que ainda está livre, quando difere de `opcoes`; null = nada a lembrar. */
   ultimaOferta: string[] | null;
+  /** H142: as duas opções da nossa última fala, na ordem em que o lead leu (`fala` null = já não está livre); null = na dúvida. */
+  ordem: { opcoes: [OpcaoDaOrdem, OpcaoDaOrdem]; mesmoDia: boolean } | null;
   /** ISO do que já oferecemos e ainda está livre. */
   jaOferecidos: readonly string[];
 }
@@ -493,14 +569,30 @@ export function montarQuantoAntes(p: {
   ler?: (texto: string) => string;
   /** Turno sem oferta nossa: reunião marcada, remarcação, lead viajando sem dizer até quando. */
   semOferta: boolean;
+  /** Mensagem nossa que o lead citou ao responder, se citou. */
+  citado?: string;
 }): QuantoAntes {
   const base = { antecedenciaMin: p.antecedenciaMin, jaOferecidos: p.jaOferecidos };
   const o = p.semOferta ? null : opcoesMaisProximas(p.slotsIso, p.fusoLead ?? p.fusoLista, { agora: p.agora, antecedenciaMin: p.antecedenciaMin });
-  if (!o) return { ...base, opcoes: [], ultimaOferta: null };
+  if (!o) return { ...base, opcoes: [], ultimaOferta: null, ordem: null };
   const novas = o.segunda ? [o.primeira, o.segunda] : [o.primeira];
-  const ultima = ultimaOfertaLivre(p.falas, p.slotsIso, p.fusoLista, { fusoLead: p.fusoLead, agora: p.agora, ler: p.ler });
+  const leitura = { fusoLead: p.fusoLead, agora: p.agora, ler: p.ler };
+  const ultima = ultimaOfertaLivre(p.falas, p.slotsIso, p.fusoLista, leitura);
   const falar = (isos: readonly string[]) => isos.map((s) => falarHorario(s, p.fusoLista, p.fusoLead)).filter(Boolean);
-  return { ...base, opcoes: falar(novas), ultimaOferta: ultima && ultima.join() !== novas.join() ? falar(ultima) : null };
+  // Respondeu citando outra mensagem nossa: "a primeira" é a daquela, e quem entende é o modelo.
+  const citouOutra = !!p.citado && !normalizarFala(p.falas[0]?.texto ?? "").includes(normalizarFala(p.citado).replace(/\s*(\.{3}|…)$/, ""));
+  const lidas = citouOutra ? null : ordemDaOferta(p.falas, p.slotsIso, p.fusoLista, leitura);
+  return {
+    ...base,
+    opcoes: falar(novas),
+    ultimaOferta: ultima && ultima.join() !== novas.join() ? falar(ultima) : null,
+    ordem: lidas && ordemFalada(lidas, p.fusoLista, p.fusoLead),
+  };
+}
+
+function ordemFalada([a, b]: [OpcaoLida, OpcaoLida], fusoLista: string, fusoLead: string | null): NonNullable<QuantoAntes["ordem"]> {
+  const opcao = ({ iso, dia }: OpcaoLida): OpcaoDaOrdem => ({ fala: iso && falarHorario(iso, fusoLista, fusoLead), iso, segundaFeira: diaDaSemana(dia) === 1 });
+  return { opcoes: [opcao(a), opcao(b)], mesmoDia: chave(a.dia, 0, 0) === chave(b.dia, 0, 0) };
 }
 
 export { horaFalada };

@@ -1679,6 +1679,86 @@ independentes antes de publicar: 8 defeitos reais na primeira versão, 4 na segu
 `test-h140-turno-completo` e de `test-targeting-exclusao-ativa` ganhou a chave de agência, porque a fila
 agora confere a chave antes do turno. Suíte inteira nos dois códigos: nenhuma diferença.
 
+## H142 (2026-12-19): qual é "a primeira" e qual é "a segunda" da oferta que o lead leu
+
+**O que aconteceu.** Em 18/12 a opção "O quanto antes" (H140) foi ligada pelo painel na Bruna (Alves
+Cury). No sábado as duas opções mais próximas caem na segunda-feira, e a IA lia "a segunda" como o dia
+da semana: marcava às 11 da manhã quando o lead escolhia as 6 da noite, em todas as repetições. E quando
+a oferta já não era o par mais próximo de agora (o lead respondeu mais tarde, ou um horário saiu),
+"a primeira" marcava um horário que ninguém tinha oferecido.
+
+**Decisão: o código diz a ordem da NOSSA última mensagem; se o lead escolheu, e qual, continua com o
+modelo.** O prompt do turno ganha, antes das 2 opções de agora:
+
+> SUA ÚLTIMA MENSAGEM ofereceu dois horários, e os dois ainda estão livres. Na ordem em que o lead leu:
+> - "a primeira" = segunda-feira, 21 de dezembro, às 11 da manhã ET, start_time 2026-12-21T11:00:00-05:00
+> - "a segunda" = segunda-feira, 21 de dezembro, às 6 da noite ET, start_time 2026-12-21T18:00:00-05:00
+
+1. **Na dúvida, silêncio** (`ordemDaOferta`, em `slot-offer-guard.ts`). Só conta a oferta sem nada a
+   interpretar: dois horários ligados por "ou", nenhuma outra hora na mensagem, nenhum dia que não seja o
+   de uma das duas ("às 7 ou às 8, ou prefere segunda?" são três opções), manhã ou noite ditas e, se o lead
+   está em outro fuso, o horário da conta escrito em cada um. "Da semana que vem" sem data e "antes das 5"
+   também calam. Fora disso fica o lembrete do H140.
+2. **Horário que já saiu** aparece como "já não está livre", na posição dele: quem escolhe o outro sai
+   marcado, quem escolhe esse ouve que já não dá.
+3. **Segunda-feira.** Com as duas na segunda, "segunda está bom" é só o dia e a IA pergunta a hora. Se só a
+   1ª cai na segunda, "a segunda" pode ser as duas coisas: a IA pergunta qual.
+4. **Dado obrigatório que falta** é dito pelo nome na mesma frase, com o limite que o prompt já tinha:
+   perguntou duas vezes e o lead ignorou, agenda sem ele. Sem esse limite a IA perguntava o estado pela
+   terceira vez, a guarda de repetição (H88) apagava a pergunta e sobrava só "Perfeito, segunda às 6!", com
+   nada marcado. O recrutamento agenda mesmo sem os campos (regra de ouro), dia ou hora da reunião não
+   contam como dado que falta (é o que o lead está escolhendo), nem o estado que já veio do cadastro.
+5. **Só o que ele leu conta:** oferta que saiu depois da mensagem dele fica de fora, e reunião que a equipe
+   marcou na mão tira a ordem e as 2 opções (a IA dizia "esse já não dá" sobre o horário do próprio lead).
+   Duas mensagens nossas em dias seguidos, sem resposta no meio, viram uma fala só, e o "amanhã" de cada uma
+   conta do dia em que ela saiu.
+6. **"8 e meia"** passa a ser lido como 8:30 na nossa fala e na do lead. Antes virava 8:00, e a correção de
+   fuso escrevia "8:30 da manhã e meia da manhã".
+
+**Por que não ler a resposta do lead no código.** Foi a primeira versão: um módulo reconhecia a escolha e
+forçava o agendamento. Uma revisão independente achou 8 defeitos, todos da mesma origem: interpretar o
+lead. "A primeira, mas só mês que vem" saía marcada, "a primeira opção" respondendo "Zoom ou ligação?"
+também, e a guarda de repetição perdia o limite para todos os agentes. Dizer ao modelo um fato sobre o
+nosso próprio texto resolveu com menos código.
+
+**Medido no laboratório, no lugar exato do prompt** (`config_override.como_propor`), com as instruções da
+Bruna e do Bruno que entraram no ar na mesma noite (as 2 opções mais próximas, mesmo no mesmo dia):
+
+| | antes | depois |
+|---|---|---|
+| Bruna, 46 respostas diferentes, 2 vezes cada | 41 de 92 | 84 de 92 |
+| Bruno, com a opção ligada, 10 respostas, 3 vezes cada | 14 de 30 | 30 de 30 |
+
+Nenhuma das 46 piorou, e no código publicado a bateria deu os mesmos 84 de 92. As 8 que sobraram são 4
+casos que falham igual sem esta mudança: os três dos limites abaixo e "Segunda está ótimo" quando só uma das
+duas cai na segunda, em que ela confirma a hora em vez de marcar. A mesma linha colada no fim das instruções,
+ou depois das opções, dava outro resultado: redação de prompt se mede no lugar em que ela vai ficar.
+
+**O conserto da mesma noite: cada opção leva o start_time.** A conversa inteira, do "oi" ao agendamento,
+mostrou o que a bateria não cobria: para a lead da Califórnia, que ouviu "10 da manhã ou 6 da noite", "a
+primeira opção" marcava as 8 da manhã em 8 de 8. Às 11 da conta são 8 da manhã lá, cedo demais para oferecer,
+mas é o primeiro horário da lista, e o modelo voltava à lista para copiar a hora. Nos casos de antes a
+primeira oferecida era também a primeira da lista, e o erro não tinha como aparecer. Com o start_time junto
+de cada opção: 21 de 21 na Califórnia (eram 14 de 21) e nenhum dos outros casos piorou (97 de 106 na Bruna,
+26 de 26 no Bruno). Caso de teste em que o certo e o padrão dão a mesma resposta não prova nada.
+
+**Leitura das nossas ofertas:** das 826 mensagens reais com 2 horas ou mais (90 dias), 672 têm ordem e
+nenhuma saiu errada, nem tirando da agenda um horário de cada vez. As outras ficam com o texto de antes.
+
+**Segunda revisão independente, antes de publicar:** 9 defeitos, todos com cena própria hoje. O pior era o
+do item 4; os outros eram ofertas fora do padrão lidas com segurança demais, e dois do "e meia", que valia
+para todos os agentes ("entre meio-dia e meia-noite" virava 12:30).
+
+**Limites conhecidos**
+- Oferta com três horários ou mais fica com o texto de antes (menos de 1% das reais).
+- Se a nossa última mensagem não é a oferta ("É por Zoom. Prefere vídeo ou ligação?", ou duas opções de
+  seguro), não há ordem, e "a primeira opção" ainda pode virar o primeiro horário, como antes.
+
+**Testes:** `scripts/test-h142-ordem-da-oferta.ts` (85) e `scripts/test-h140-turno-completo.ts` (55, com a
+citação de mensagem, a reunião marcada pela equipe e a paridade entre produção e laboratório). 57 travas
+desligadas, uma por vez, todas pegas. Prompts e guardas idênticos nos 36 agentes, e 1.934 mensagens reais com
+horário passam pelas guardas sem diferença.
+
 ## H143 (2026-12-19): a renovação da chave do CRM não troca sem ter onde gravar
 
 **O que aconteceu.** Às 21:00:04 de Nova York de 19/12, na primeira renovação agendada depois do
