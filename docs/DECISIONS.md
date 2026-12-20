@@ -1979,7 +1979,8 @@ cortada. Com o lead combinando, a regra nova só libera (`turnRepeatVerdict`, op
 **Por que só liberar.** Duas versões foram barradas na revisão independente. A primeira liberava toda frase de
 horário: quem dizia "vou pensar e te falo amanhã" lia 8 ofertas em vez de 4. A segunda comparava só com a última
 fala e tinha um teto próprio: a oferta antiga voltava, e quem escolhia depois da quinta oferta lia só "Perfeito!".
-Nesta, a única coisa a mais que sai é o fecho sem a oferta, e um teste sorteia 20 mil conversas para provar.
+Nesta, a guarda nunca barra o que a H88 deixava passar, e a única coisa a mais que ela corta é o fecho sem a oferta
+(um teste sorteia 20 mil conversas para provar). Isso vale para a guarda, não para a conversa inteira: ver os limites.
 
 **O recado do turno refeito.** O primeiro texto dizia "o lead acabou de responder... se ele escolheu um". Para
 quem respondia só "pode ser", a IA devolvia o raciocínio no lugar da mensagem ("O lead disse "pode ser" sem
@@ -1988,19 +1989,26 @@ não chama a pessoa de lead e diz o que fazer na dúvida: 0 de 120. Como trava, 
 descartado (`falaSobreOLead`).
 
 **Registro.** Todo turno em que a guarda age grava um só evento, com o rascunho: `turn_repeat_regenerated`,
-`turn_repeat_stripped` ou `turn_repeat_kept` (saiu inteira). `mesma_oferta` diz qual recado foi.
+`turn_repeat_stripped` ou `turn_repeat_kept` (saiu inteira). `mesma_oferta` diz qual recado foi. Quando a H88
+barraria e a regra nova soltou, o evento é `turn_repeat_released`: é por ele que se vê se ela solta o que não devia.
 
-**Conferido em conversas reais.** Em 75 dias a guarda agiu em 179 turnos. Em 44 a regra vê o lead combinando (5 por
-engano: outro robô, um anúncio transcrito), e em 33 a frase barrada era de horário: 17 desses leads leram a
-mensagem cortada. Nos outros 135, lidos um a um, ninguém combinava horário. O rascunho não ficava guardado, então
-não dá para dizer quantos dos 33 trariam horário novo.
+**Conferido em conversas reais.** Em 75 dias a guarda agiu em 183 turnos. Em 44 a regra vê o lead combinando (5 por
+engano: três com outro robô, um anúncio transcrito, um lead que dizia o fuso dos contatos que indicou), e em 33 a
+frase barrada era de horário: 17 desses leads leram a mensagem cortada. Nos outros 139, lidos um a um, ninguém
+combinava horário. O rascunho não ficava guardado, então não dá para dizer quantos dos 33 trariam horário novo.
 
-**Limites conhecidos.** Duas respostas citadas no mesmo lote, formulário sem "?:" e texto de PDF podem contar como
-fala do lead; "não" sozinho fica na conta de antes; um adiamento fora da lista ("hoje não, obrigada") conta como
-combinação, e aí ele pode ler uma oferta nova a mais.
+**Limites conhecidos.** Nos três primeiros o lead pode ler uma oferta que a H88 seguraria, quando a IA erra o rascunho:
 
-**Testes.** `scripts/test-h146-combinar-horario.ts` (163), os 34 de `test-followup-repeat-guard.ts` e 16 situações
-de turno inteiro em `test-h140-turno-completo.ts`, na produção e no laboratório. Tirar do código, um a um, 292
+- **Ele já escolheu** ("pode ser a segunda") e o rascunho oferece outro dia: é dia novo, então sai, e nada é marcado.
+  Em 75 dias seriam no máximo 3 leads, contra os 17 acima.
+- **A hora que ele mesmo propôs** conta como nova na nossa resposta ("Às 8 não tenho. Tem segunda às 10...").
+- **Número que não é horário:** "dura 1h" na nossa fala conta como hora nova; "em quantos dias sai?" na fala dele
+  conta como combinação.
+- Duas respostas citadas no mesmo lote, formulário sem "?:" e texto de PDF podem contar como fala do lead; "não"
+  sozinho fica na conta de antes; um adiamento fora da lista ("hoje não, obrigada") conta como combinação.
+
+**Testes.** `scripts/test-h146-combinar-horario.ts` (163), os 34 de `test-followup-repeat-guard.ts` e 17 situações
+de turno inteiro em `test-h140-turno-completo.ts`, na produção e no laboratório. Tirar do código, um a um, 299
 pedaços da regra derruba algum teste em todos.
 
 ## H147 (2026-12-20): a IA mandou para o lead o raciocínio dela no lugar da mensagem
@@ -2010,12 +2018,16 @@ perguntar qual horário prefere nesse dia antes de agendar." Em 28/07 outro leu:
 a pergunta do nome 😄 vou perguntar de novo de forma natural". São 2 em 19.316 mensagens de 5 meses. É raro, mas
 quem recebe entende que fala com um robô que comenta sobre ela.
 
-**Decisão.** Em `processWithAI` (vale para a fila, o follow-up e o laboratório): se a mensagem fala "o lead" ou
-"a lead", o pedido é refeito 1 vez com um recado. Se a segunda vier quebrada ou a IA cair, sai a primeira: turno
-mudo é pior.
+**Decisão.** Em `processWithAI` (vale para a fila, o follow-up, o laboratório e as prévias): se a mensagem fala "o
+lead" ou "a lead", o pedido é refeito 1 vez com um recado. Se a segunda vier quebrada ou a IA cair, sai a primeira:
+turno mudo é pior.
 
-- **Pedido de silêncio não conta.** "[[NAO_ENVIAR]] O lead já disse que não quer" não vai para ninguém; refazer
-  poderia virar mensagem para quem recusou. O mesmo com `should_send_message: false`.
+- **Pedido de silêncio com o motivo escrito** ("[[NAO_ENVIAR]] O lead já disse que não quer", ou o mesmo texto com
+  `should_send_message: false`) não é refeito, porque poderia virar mensagem para quem recusou. Fica só o marcador.
+  Antes o motivo escapava: o follow-up só olha o marcador, e o turno de quem não ligou `allow_silent_turns` tira o
+  marcador e manda o resto.
+- **No rascunho da Marina quem lê é a equipe** (`leitorInterno`): "Segura esse: o lead está pedindo reembolso" é a
+  resposta certa e fica como veio.
 - **O recado diz o que fazer na dúvida**, porque é na dúvida que ela pensa alto. Medido no laboratório, 3 minutos
   por versão, nos dois agentes: sem essa frase, "Pode ser" (duas opções na mesa) marcava a primeira em 5 de 6; com
   "Se ficou em dúvida, pergunte a ela", perguntou qual em 12 de 12 respostas ambíguas e marcou em 12 de 12 claras.

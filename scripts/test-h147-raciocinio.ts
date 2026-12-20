@@ -3,6 +3,7 @@
  * horário. Vou perguntar..."), e a pessoa recebeu. O pedido é refeito 1 vez. Modelo falso, sem rede.
  *   npx tsx scripts/test-h147-raciocinio.ts
  */
+import { execSync } from "node:child_process";
 Object.assign(process.env, { ANTHROPIC_API_KEY: "fake", OPENAI_API_KEY: "fake" });
 
 let ok = 0, fail = 0;
@@ -33,11 +34,12 @@ const RECADO = "[SISTEMA: seu rascunho falava sobre a pessoa, não com ela.";
 
 async function main() {
   const { processWithAI } = await import("@/lib/ai/openai-client");
+  let leitorInterno = false;
   const pede = async (...rs: Resposta[]) => {
     respostas = rs; pedidos = [];
     const { warn, error } = console; console.warn = console.error = () => {};
     try {
-      const r = await processWithAI({ systemPrompt: "x", conversationHistory: "", conversationMessages: [{ role: "assistant", content: "oi" }], newMessages: "sábado dia 12", model: "claude-sonnet-4-6", images: [{ url: "", base64DataUri: "data:image/png;base64,iVBORw0KGgo=" }] });
+      const r = await processWithAI({ systemPrompt: "x", conversationHistory: "", conversationMessages: [{ role: "assistant", content: "oi" }], newMessages: "sábado dia 12", model: "claude-sonnet-4-6", images: [{ url: "", base64DataUri: "data:image/png;base64,iVBORw0KGgo=" }], leitorInterno });
       return { r, texto: [r.response?.message ?? ""].flat().join("|"), n: pedidos.length };
     } finally { console.warn = warn; console.error = error; }
   };
@@ -62,16 +64,31 @@ async function main() {
   console.log("\n3) O que não refaz");
   const f = await pede({ message: [BOA] });
   t("mensagem normal, com \"o lead\" só na anotação interna", f.n === 1 && f.texto === BOA, f);
-  const g = await pede({ message: "[[NAO_ENVIAR]] O lead já disse que não quer" });
-  t("decidiu não mandar e escreveu o motivo: continua sem mandar", g.n === 1 && g.texto.includes("[[NAO_ENVIAR]]"), g);
-  const h = await pede({ message: "O lead só agradeceu", should_send_message: false });
-  t("o mesmo com should_send_message: false", h.n === 1 && h.r.response?.should_send_message === false, h);
   const i = await pede({ message: "A leadership da empresa aprova, e isso vale para lead novo também." });
   t("\"a leadership\" e \"para lead\" não são \"o lead\"", i.n === 1, i);
 
-  console.log("\n4) A segunda resposta pode ser o silêncio");
-  const j = await pede({ message: [REAL_1203] }, { message: "[[NAO_ENVIAR]] O lead já recusou" });
-  t("no follow-up, melhor não mandar do que mandar o raciocínio", j.n === 2 && j.texto.startsWith("[[NAO_ENVIAR]]"), j);
+  console.log("\n4) Pediu silêncio e escreveu o motivo: fica só o pedido, e o motivo não chega a ninguém");
+  for (const [nome, resposta] of [
+    ["com o marcador antes", { message: "[[NAO_ENVIAR]] O lead já disse que não quer" }],
+    ["com o marcador noutra bolha", { message: ["O lead já disse que não quer", "[[ não_enviar ]]"] }],
+    ["sem marcador, com should_send_message: false (o follow-up só olha o marcador)", { message: "O lead só agradeceu", should_send_message: false }],
+  ] as const) {
+    const g = await pede(resposta as Resposta);
+    t(nome, g.n === 1 && g.texto === "[[NAO_ENVIAR]]", g);
+  }
+  const h = await pede({ message: [REAL_1203] }, { message: "[[NAO_ENVIAR]] O lead já recusou" });
+  t("na segunda resposta também", h.n === 2 && h.texto === "[[NAO_ENVIAR]]", h);
+  const j = await pede({ message: "Combinado, Maria! 😊", should_send_message: false });
+  t("sem falar do lead, a mensagem fica como veio: quem decide é a fila", j.n === 1 && j.texto === "Combinado, Maria! 😊" && j.r.response?.should_send_message === false, j);
+
+  console.log("\n5) Quando quem lê é a equipe (rascunho da Marina), falar do lead é resposta certa");
+  leitorInterno = true;
+  for (const should_send_message of [true, false]) {
+    const k = await pede({ message: "Segura esse: o lead está pedindo reembolso.", should_send_message });
+    t(`sai como veio (should_send_message: ${should_send_message})`, k.n === 1 && k.texto === "Segura esse: o lead está pedindo reembolso.", k);
+  }
+  const quemUsa = execSync("grep -rl 'leitorInterno: true' src").toString().trim();
+  t("e só o rascunho da Marina pede isso", quemUsa === "src/app/api/marina/sugestao/route.ts", quemUsa);
 
   console.log(`\n${ok} ok · ${fail} falhas`);
   process.exit(fail > 0 ? 1 : 0);

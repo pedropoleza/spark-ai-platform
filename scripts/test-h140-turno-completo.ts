@@ -408,6 +408,7 @@ async function main() {
     ["citou a oferta e combinou", citou("hoje não consigo"), [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`],
     ["combinando, o estado pela 3ª vez ainda faz refazer, e a versão sem ele passa com a oferta", "hoje não consigo", [COM_ESTADO, ["Tranquilo!", OUTRA]], 2, `Tranquilo!|${OUTRA}`],
     ["insistiu no estado: sai só a pergunta do estado", "hoje não consigo", [COM_ESTADO], 2, `Sem problema!|${OUTRA}`],
+    ["perguntou o custo e a IA só respondeu", "tem algum custo?", [["Não tem custo nenhum."]], 1, "Não tem custo nenhum."],
     ["perguntou o custo: refaz, e a terceira oferta sai com o fecho dela", "tem algum custo?", [CUSTO], 2, "Não tem custo nenhum."],
     ["o horário citado na resposta é nosso, não dele", citou("tem algum custo?"), [CUSTO], 2, "Não tem custo nenhum."],
     ["recusou os dois e a IA ia oferecer os mesmos: refaz com outros", "nenhum dos dois", [["Entendi.", DE_NOVO], ["Entendi.", OUTRA]], 2, `Entendi.|${OUTRA}`],
@@ -426,16 +427,16 @@ async function main() {
     antes();
     const l1 = await turno("2026-12-17T14:10:00-05:00", texto, ia);
     t(nome, l1.chamadas === chamadas && l1.enviadas.join("|") === saida, { chamadas: l1.chamadas, enviadas: l1.enviadas, erros: l1.erros });
-    const desfecho = chamadas < 2 ? [] : [saida === falas[0].join("|") ? "kept" : falas[1] && saida === falas[1].join("|") ? "regenerated" : "stripped"];
+    const desfecho = falas[0].length < 2 ? [] : chamadas < 2 ? ["released"] : [saida === falas[0].join("|") ? "kept" : falas[1] && saida === falas[1].join("|") ? "regenerated" : "stripped"];
+    const mesmos = falas[0].includes(DE_NOVO) && texto === "nenhum dos dois";
     const registros = log.filter((x) => String(x.action_type).startsWith("turn_repeat_")) as Array<{ action_type: string; action_payload: Linha }>;
-    t(`  o registro: ${desfecho[0] ?? "nenhum"}`, registros.map((x) => x.action_type).join() === desfecho.map((d) => `turn_repeat_${d}`).join() && registros.every((x) => x.action_payload.rascunho === ia[0].message.join("\n")), registros);
+    t(`  o registro: ${desfecho[0] ?? "nenhum"}`, registros.map((x) => x.action_type).join() === desfecho.map((d) => `turn_repeat_${d}`).join() && registros.every(({ action_payload: p }) => p.rascunho === ia[0].message.join("\n") && p.mesma_oferta === mesmos && !!p.matched && Number(p.occurrences) >= 2), registros);
     const refeito = [aoModelo[1] ?? ""];
     antes();
     const l2 = (await noLab(texto, undefined, ia)).r;
     t("  e no laboratório igual", aoModelo.length === chamadas && l2.response?.message?.join("|") === saida, { chamadas: aoModelo.length, r: l2 });
     if (chamadas < 2) continue;
     refeito.push(aoModelo[1]);
-    const mesmos = falas[0].includes(DE_NOVO) && texto === "nenhum dos dois";
     t(`  o recado é o ${mesmos ? "da mesma oferta" : "de sempre"}, nos dois`, refeito.every((p) => p.includes("repetia a oferta de horário") === mesmos && p.includes("PROIBIDO perguntar de novo") === !mesmos));
   }
 

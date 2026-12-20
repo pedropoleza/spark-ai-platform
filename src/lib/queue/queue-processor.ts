@@ -3243,6 +3243,9 @@ async function processGroup(
     const candTexto = bolhasCand.join("\n");
     if (candTexto.trim() && assistantPrior.length >= 2) {
       const veredito = turnRepeatVerdict(candTexto, assistantPrior, combinando);
+      const contaAntiga = veredito.repeated ? veredito : turnRepeatVerdict(candTexto, assistantPrior);
+      // H146: o registro guarda o rascunho e o que foi feito com ele, inclusive quando a regra soltou.
+      let desfecho = contaAntiga.repeated ? "turn_repeat_released" : null;
       if (veredito.repeated) {
         log("warn", `pergunta repetida ${veredito.occurrences}x na conversa — regenerando 1x`);
         const retryRepeat = await processWithAI({
@@ -3271,8 +3274,8 @@ async function processGroup(
           !falaSobreOLead(retryBolhas.join("\n")) &&
           !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, combinando).repeated;
         // strip vazio (a resposta ERA só a re-pergunta) mantém o original: 3ª pergunta ainda é melhor que
-        // turno mudo. H146: o registro guarda o rascunho e o que foi feito com ele, inclusive nada.
-        let desfecho = "turn_repeat_kept";
+        // turno mudo.
+        desfecho = "turn_repeat_kept";
         if (retryOk && retryRepeat.success && retryRepeat.response) {
           aiResult = retryRepeat;
           desfecho = "turn_repeat_regenerated";
@@ -3283,13 +3286,15 @@ async function processGroup(
             desfecho = "turn_repeat_stripped";
           }
         }
+      }
+      if (desfecho) {
         await supabase.from("execution_log").insert({
           agent_id: agent.id,
           location_id: group.locationId,
           contact_id: group.contactId,
           conversation_id: group.conversationId,
           action_type: desfecho,
-          action_payload: { matched: (veredito.matched || "").slice(0, 160), occurrences: veredito.occurrences, mesma_oferta: !!veredito.mesmaOferta, rascunho: candTexto.slice(0, 400) },
+          action_payload: { matched: (contaAntiga.matched || "").slice(0, 160), occurrences: contaAntiga.occurrences, mesma_oferta: !!veredito.mesmaOferta, rascunho: candTexto.slice(0, 400) },
           success: true,
         });
       }

@@ -74,6 +74,8 @@ interface ProcessMessageInput {
   cacheTtl?: "5m" | "1h";
   /** H147: este pedido já é a segunda tentativa. Interno. */
   refeito?: boolean;
+  /** Quem lê é a equipe, e aí falar "o lead" é resposta certa (rascunho da Marina). */
+  leitorInterno?: boolean;
 }
 
 /**
@@ -187,12 +189,6 @@ function buildModelChain(primary: string): string[] {
   return chain.filter((m, i) => chain.indexOf(m) === i);
 }
 
-/** A mensagem fala da pessoa em vez de falar com ela. Pedido de silêncio com o motivo escrito não conta: não vai para ninguém. */
-function vazouRaciocinio(r: AIProcessingResult): boolean {
-  const texto = [r.response?.message ?? ""].flat().join("\n");
-  return r.response?.should_send_message !== false && texto.search(SILENCE_MARKER_RE) < 0 && falaSobreOLead(texto);
-}
-
 export async function processWithAI(input: ProcessMessageInput): Promise<AIProcessingResult> {
   const startTime = Date.now();
   const chain = buildModelChain(input.model);
@@ -225,14 +221,20 @@ export async function processWithAI(input: ProcessMessageInput): Promise<AIProce
         }
         // H147 (caso real de 03/12/2026): "Mas o lead disse "sábado dia 12" sem especificar o horário. Vou
         // perguntar qual horário prefere..." foi para a pessoa. Raciocínio no lugar da mensagem: refaz 1 vez.
-        if (!input.refeito && vazouRaciocinio(result)) {
-          console.warn("[AI] raciocínio no lugar da mensagem: refazendo 1x");
-          const outra = await processWithAI({
-            ...input,
-            refeito: true,
-            newMessages: `${input.newMessages}\n\n[SISTEMA: seu rascunho falava sobre a pessoa, não com ela. Escreva só o que ela vai ler. Se ficou em dúvida, pergunte a ela. Mesmo formato JSON.]`,
-          });
-          if (outra.success && !outra.parse_failed) return outra;
+        const texto = [result.response?.message ?? ""].flat().join("\n");
+        if (result.response && !input.leitorInterno && falaSobreOLead(texto)) {
+          if (result.response.should_send_message === false || texto.search(SILENCE_MARKER_RE) >= 0) {
+            // Pediu silêncio e escreveu o motivo: fica só o marcador, que é o que o follow-up e a fila respeitam.
+            result.response.message = "[[NAO_ENVIAR]]";
+          } else if (!input.refeito) {
+            console.warn("[AI] raciocínio no lugar da mensagem: refazendo 1x");
+            const outra = await processWithAI({
+              ...input,
+              refeito: true,
+              newMessages: `${input.newMessages}\n\n[SISTEMA: seu rascunho falava sobre a pessoa, não com ela. Escreva só o que ela vai ler. Se ficou em dúvida, pergunte a ela. Mesmo formato JSON.]`,
+            });
+            if (outra.success && !outra.parse_failed) return outra;
+          }
         }
         return result;
       }
