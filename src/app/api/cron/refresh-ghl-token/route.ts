@@ -14,7 +14,8 @@
 
 import { NextResponse } from "next/server";
 import { refreshAllCompanyTokens } from "@/lib/ghl/token-refresher";
-import { encherReserva } from "@/lib/ghl/reserva-de-conta";
+import { getCompanyToken, isCompanyTokenNearExpiry } from "@/lib/ghl/auth";
+import { cuidarDaReserva } from "@/lib/ghl/reserva-de-conta";
 import { reportError } from "@/lib/admin-signals/report-error";
 import { isAuthorizedCron } from "@/lib/utils/cron-auth";
 
@@ -22,8 +23,11 @@ export const dynamic = "force-dynamic";
 // H143: tem que caber a soma dos prazos da renovação (PRAZOS). Morrer entre a troca e a gravação
 // perde a autorização do app.
 export const maxDuration = 300;
-/** Depois disto a reserva para de encher e a resposta sai: o que faltar entra na próxima rodada. */
-const PRAZO_DA_RESERVA_MS = 200_000;
+/**
+ * Depois disto a reserva não começa conta nova. A última pode levar 110 s: ensaio (8), troca com três
+ * tentativas (42) e gravação insistindo (60). O que faltar fica para a próxima passagem.
+ */
+const PRAZO_DA_RESERVA_MS = 180_000;
 
 export async function GET(req: Request) {
   if (!isAuthorizedCron(req)) {
@@ -38,17 +42,6 @@ export async function GET(req: Request) {
       `[cron:refresh-ghl-token] ${result.refreshed}/${result.total} refreshed, ` +
         `${result.failed} failed in ${durationMs}ms`,
     );
-
-    // H144: com a chave da agência em dia, guarda uma chave própria para cada conta em uso. É o que
-    // segura os clientes se a da agência morrer. Falha aqui nunca vira falha da renovação.
-    const reserva = [];
-    for (const { companyId, accessToken } of result.renovadas) {
-      const placar = await encherReserva(companyId, accessToken, startTs + PRAZO_DA_RESERVA_MS).catch((e) => ({
-        erro: e instanceof Error ? e.message : String(e),
-      }));
-      reserva.push({ companyId, ...placar });
-      console.log(`[cron:refresh-ghl-token] reserva de contas: ${JSON.stringify(placar)}`);
-    }
 
     // Fix silent-failure 2026-06-10: refreshAllCompanyTokens() agrega os erros
     // por company e RETORNA NORMAL — então até "0/N renovados" caía aqui no
@@ -102,6 +95,29 @@ export async function GET(req: Request) {
           failures: result.failures.slice(0, 20),
         },
       });
+    }
+
+    // H144: a chave própria de cada conta, TENHA a renovação dado certo ou não. É quando ela falha que
+    // a reserva vai fazer falta, e a chave atual da agência ainda emite por horas. Depois dos alarmes
+    // acima, para não atrasá-los, e sem nunca virar falha da renovação.
+    const reserva = [];
+    for (const companyId of result.empresas) {
+      const agencia = await getCompanyToken(companyId).catch(() => null);
+      const emite = agencia && !isCompanyTokenNearExpiry(agencia, Date.now(), 0) ? agencia.access_token : null;
+      const placar = await cuidarDaReserva(companyId, emite, startTs + PRAZO_DA_RESERVA_MS).catch((e) => ({
+        contas: 0, novas: 0, semAcesso: 0, falhas: 1, erro: e instanceof Error ? e.message : String(e),
+      }));
+      console.log(`[cron:refresh-ghl-token] reserva de contas: ${JSON.stringify(placar)}`);
+      reserva.push({ companyId, ...placar });
+      if (placar.falhas > placar.contas / 10) {
+        reportError({
+          title: "Reserva de chaves de conta não encheu",
+          feature: "cron-refresh-ghl-token",
+          severity: "high",
+          description: "Se a chave da agência morrer agora, as contas sem reserva param de falar com o CRM.",
+          metadata: { companyId, ...placar },
+        });
+      }
     }
 
     return NextResponse.json(

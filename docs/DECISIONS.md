@@ -1830,30 +1830,42 @@ com as recusas; o final, nenhuma de 7.500, e sempre com uma troca só.
 
 ## H144 (2026-12-20): reserva de chaves de conta, para a IA não parar junto com a chave da agência
 
-**Por que.** Toda chave de conta é emitida com a chave da agência. Quando a da agência morre, param
-todas as contas de uma vez: 36 h em 21/09 e 14 h em 19/12/2026. Desde o H141 o lead espera na fila, mas
-continua sem resposta, e só um administrador da agência resolve.
+**Por que.** Toda chave de conta é emitida com a chave da agência. Quando a da agência morre, param todas as
+contas de uma vez: 36 h em 21/09 e 14 h em 19/12/2026. Desde o H141 o lead espera na fila, mas continua sem
+resposta, e só um administrador da agência resolve.
 
-**O que muda.** Cada chave de conta traz a **sua própria renovação**, que não passa pela da agência
-(provado em 19/12 na conta da Spark, com a autorização da agência já perdida: renova, convive com outras
-chaves da mesma conta e mantém as permissões). A tabela `ghl_reserva_de_conta` guarda uma por conta em
-uso (agente ativo ou alguém usando o SparkBot: 130 contas).
+**O que muda.** Cada chave de conta traz a **sua própria renovação**, que não passa pela da agência (provado em
+19/12 na conta da Spark, com a autorização da agência já perdida: renova, convive com outras chaves da mesma
+conta e mantém as permissões). A tabela `ghl_reserva_de_conta` guarda uma por conta.
 
-1. **Encher:** a renovação agendada, depois de salvar o par da agência, pede uma chave nova para cada
-   conta sem reserva nas últimas 20 h, 5 por vez, e para aos 200 s da rota. Conta pausada falha sozinha,
-   e falha aqui nunca vira falha da renovação.
-2. **Usar:** só quando a emissão normal falha por queda (`ehCrmForaDoAr`), no ponto único por onde passa
-   todo pedido ao CRM (`getLocationToken`). Conta inativa ou sem o app continua recebendo o erro dela.
-3. **Perto do fim** (menos de 30 min), a chave guardada se renova sozinha, com a mesma troca do H143
-   (repete, e o par que chegar tarde também é gravado). Assim a reserva atravessa dias. A gravação
-   insiste por trás: a chave recém-emitida já serve para quem está esperando.
-4. Cada uso deixa um sinal no painel: a chave da agência continua precisando de conserto.
+1. **Quem cuida é a rotina agendada** (`cuidarDaReserva`, em `reserva-de-conta.ts`), a cada passagem, **tenha a
+   renovação da agência dado certo ou não**. Conta com menos de 19 h de chave pela frente ganha uma nova:
+   - enquanto a chave da agência emite, com ela, sem gastar nada;
+   - quando ela vence ou é recusada, com a renovação da própria conta. É de uso único: ensaia a gravação
+     antes de trocar e insiste nela depois, como no H143.
 
-**O que não cobre:** o OS e o sync do Five Rings, que leem a chave da agência direto do projeto GHL
-Token, e conta que entrou em uso depois da última renovação.
+   A rotina passa a cada 6 h no máximo, então a chave guardada tem sempre 18 h pela frente, e cada conta tem
+   três chances de se renovar antes de ficar sem.
+2. **Quem atende só lê.** Quando a emissão normal falha por queda (`ehCrmForaDoAr`), `getLocationToken`, o ponto
+   por onde passa todo pedido ao CRM, devolve a guardada. Nunca troca chave com cliente esperando. Conta
+   inativa ou sem o app continua recebendo o erro dela.
+3. **Todas as contas da agência**, e não só as em uso: são 182, e o CRM emite para 123 (as outras estão
+   inativas). Assim quem tem mais de uma conta é atendido em todas, e gente nova no SparkBot é reconhecida.
+   São 5 pedidos por segundo, 37 s no total, metade do limite do CRM (100 a cada 10 s).
+4. **Avisos.** Cada uso deixa um sinal no painel (um a cada 5 min): a chave da agência continua precisando de
+   conserto. Se mais de 10% das contas falharem ao encher, outro sinal.
 
-**Segurança.** A tabela tem RLS sem nenhuma política: só o servidor lê. A chave da agência, que abre
-todas as contas, já mora no mesmo banco.
+**O que não cobre:** o OS e o sync do Five Rings, que leem a chave da agência direto do projeto GHL Token, e o
+que usa a chave da agência sem passar por conta.
 
-**Conferido:** `scripts/test-h144-reserva.ts` (30 verificações, mundo falso) e 29 proteções desligadas uma
-a uma, todas percebidas.
+**Segurança.** A tabela tem RLS sem nenhuma política: só o servidor lê. A chave da agência, que abre todas as
+contas, já mora no mesmo banco.
+
+**A primeira versão estava errada, e a revisão independente pegou antes de publicar.** Ela só enchia depois de
+uma renovação que desse certo: com a autorização perdida, que é quando a reserva serve, não guardava nada.
+Trocava a chave a cada 20 h, então no pior momento todas já estavam vencidas. E renovava na hora do pedido: um
+CRM calado prendia o cliente por 53 s, e uma chave morta era tentada de novo a cada chamada.
+
+**Conferido:** `scripts/test-h144-reserva.ts` (39 verificações, mundo falso) e 40 proteções desligadas uma a uma,
+todas percebidas. Medido no CRM de verdade em 20/12: 182 pedidos, 123 chaves, todas com renovação própria e 24 h
+de validade.

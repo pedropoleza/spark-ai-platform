@@ -319,9 +319,13 @@ function realLocationTokenDeps(): LocationTokenDeps {
   };
 }
 
+/** Cada conta volta aqui a cada 20 min enquanto a chave da agência estiver fora: um aviso basta. */
+const AVISO_DA_RESERVA_MS = 5 * 60_000;
+let avisouDaReserva = 0;
+
 /**
- * H144: a chave da agência não emite, mas a conta tem uma guardada com renovação própria. Só vale
- * para queda: conta inativa ou sem o app continua recebendo o erro dela.
+ * H144: a chave da agência não emite, mas a conta tem uma guardada. Só vale para queda: conta
+ * inativa ou sem o app continua recebendo o erro dela.
  */
 async function usarReserva(companyId: string, locationId: string, erro: unknown): Promise<string> {
   const guardada = ehCrmForaDoAr(erro)
@@ -331,6 +335,8 @@ async function usarReserva(companyId: string, locationId: string, erro: unknown)
       })
     : null;
   if (!guardada) throw erro;
+  if (Date.now() - avisouDaReserva < AVISO_DA_RESERVA_MS) return guardada;
+  avisouDaReserva = Date.now();
   reportError({
     title: "Chave de conta veio da reserva: a da agência não emitiu",
     feature: "ghl-auth",

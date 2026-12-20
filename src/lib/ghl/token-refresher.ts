@@ -111,8 +111,8 @@ export interface RefreshResult {
   refreshed: number;
   failed: number;
   failures: Array<{ companyId: string; error: string }>;
-  /** Quem renovou agora, com a chave nova: é com ela que se enche a reserva de contas (H144). */
-  renovadas: Array<{ companyId: string; accessToken: string }>;
+  /** Todas as agências, renovadas ou não: é por elas que a reserva de contas passa (H144). */
+  empresas: string[];
 }
 
 /** Chave da agência, ou a de uma conta só (H144). */
@@ -415,7 +415,7 @@ export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
     refreshed: 0,
     failed: 0,
     failures: [],
-    renovadas: [],
+    empresas: [],
   };
 
   // H93: espelho primeiro. O cron de 21/09 crashou em `Token Refresher read
@@ -434,11 +434,11 @@ export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
   }
 
   result.total = empresas.length;
+  result.empresas = empresas;
 
   for (const companyId of empresas) {
     try {
-      const { access_token } = await renovarSemPerder(companyId);
-      result.renovadas.push({ companyId, accessToken: access_token });
+      await renovarSemPerder(companyId);
       result.refreshed++;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
