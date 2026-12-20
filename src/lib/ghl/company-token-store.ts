@@ -75,16 +75,30 @@ function ehMaisNovo(candidato: TokenEmpresa, atual: TokenEmpresa): boolean {
   return false;
 }
 
+/** O mais novo dos dois pares: só o refresh_token emitido por último vale (uso único). */
+export function parMaisNovo(a: TokenEmpresa | null, b: TokenEmpresa | null): TokenEmpresa | null {
+  if (!a || !b) return a ?? b;
+  return ehMaisNovo(b, a) ? b : a;
+}
+
 /** Lê o par do espelho. `null` = ainda não espelhado (não é erro). */
 export async function lerTokenEspelho(companyId: string): Promise<TokenEmpresa | null> {
-  const sb = createAdminClient();
-  const { data, error } = await sb
-    .from("ghl_company_tokens")
-    .select("*")
-    .eq("company_id", companyId)
-    .maybeSingle();
+  return lerTokenEspelhoOuErro(companyId).catch(() => null);
+}
 
-  if (error || !data) return null;
+/**
+ * Como `lerTokenEspelho`, mas LANÇA se o banco não respondeu. Quem vai trocar a chave precisa
+ * separar "não existe linha" de "não consegui ler": no segundo caso também não vai dar para gravar.
+ */
+export async function lerTokenEspelhoOuErro(
+  companyId: string,
+  sinal?: AbortSignal,
+): Promise<TokenEmpresa | null> {
+  const consulta = createAdminClient().from("ghl_company_tokens").select("*").eq("company_id", companyId);
+  const { data, error } = await (sinal ? consulta.abortSignal(sinal) : consulta).maybeSingle();
+
+  if (error) throw new Error(`leitura do espelho falhou: ${error.message}`);
+  if (!data) return null;
   return {
     access_token: data.access_token,
     refresh_token: data.refresh_token,
@@ -118,7 +132,7 @@ export async function lerTokenEspelho(companyId: string): Promise<TokenEmpresa |
 export async function gravarTokenEspelho(
   companyId: string,
   t: TokenEmpresa,
-  opts: { somenteSeMaisNovo?: boolean } = {},
+  opts: { somenteSeMaisNovo?: boolean; sinal?: AbortSignal } = {},
 ): Promise<void> {
   const sb = createAdminClient();
 
@@ -131,7 +145,7 @@ export async function gravarTokenEspelho(
       return;
     }
   }
-  const { error } = await sb.from("ghl_company_tokens").upsert(
+  const gravacao = sb.from("ghl_company_tokens").upsert(
     {
       company_id: companyId,
       access_token: t.access_token,
@@ -149,15 +163,39 @@ export async function gravarTokenEspelho(
     },
     { onConflict: "company_id" },
   );
-  if (error) throw new Error(`espelho do company token falhou: ${error.message}`);
+  const { error } = await (opts.sinal ? gravacao.abortSignal(opts.sinal) : gravacao);
+  if (error) {
+    throw Object.assign(new Error(`espelho do company token falhou: ${error.message}`), { code: error.code });
+  }
+}
+
+/**
+ * Prova que o banco principal aceita gravação AGORA, sem mudar nada: regrava o carimbo da linha com
+ * o próprio valor. `false` = a linha mudou desde a leitura (outra renovação passou na frente).
+ * Lança se o banco não gravou.
+ */
+export async function ensaiarGravacao(
+  companyId: string,
+  updatedAt: string,
+  sinal: AbortSignal,
+): Promise<boolean> {
+  const { data, error } = await createAdminClient()
+    .from("ghl_company_tokens")
+    .update({ updated_at: updatedAt })
+    .eq("company_id", companyId)
+    .eq("updated_at", updatedAt)
+    .select("company_id")
+    .abortSignal(sinal);
+  if (error) throw new Error(`ensaio de gravação falhou: ${error.message}`);
+  return (data ?? []).length > 0;
 }
 
 /** Lista os companyIds espelhados (usado pelo cron de renovação). */
-export async function listarCompaniesEspelhadas(): Promise<
-  Array<{ companyId: string; refresh_token: string }>
-> {
-  const sb = createAdminClient();
-  const { data, error } = await sb.from("ghl_company_tokens").select("company_id, refresh_token");
+export async function listarCompaniesEspelhadas(
+  sinal?: AbortSignal,
+): Promise<Array<{ companyId: string; refresh_token: string }>> {
+  const consulta = createAdminClient().from("ghl_company_tokens").select("company_id, refresh_token");
+  const { data, error } = await (sinal ? consulta.abortSignal(sinal) : consulta);
   if (error || !data) return [];
   return data.map((r) => ({ companyId: r.company_id as string, refresh_token: r.refresh_token as string }));
 }

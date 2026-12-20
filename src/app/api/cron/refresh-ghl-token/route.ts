@@ -18,7 +18,8 @@ import { reportError } from "@/lib/admin-signals/report-error";
 import { isAuthorizedCron } from "@/lib/utils/cron-auth";
 
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+// H143: depois da troca a gravação insiste por até 60 s nos dois bancos; morrer antes perde a chave.
+export const maxDuration = 120;
 
 export async function GET(req: Request) {
   if (!isAuthorizedCron(req)) {

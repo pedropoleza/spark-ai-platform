@@ -1678,3 +1678,46 @@ independentes antes de publicar: 8 defeitos reais na primeira versão, 4 na segu
 (quatro deles criados pelos próprios consertos), todos com cena própria hoje. O banco simulado de
 `test-h140-turno-completo` e de `test-targeting-exclusao-ativa` ganhou a chave de agência, porque a fila
 agora confere a chave antes do turno. Suíte inteira nos dois códigos: nenhuma diferença.
+
+## H143 (2026-12-19): a renovação da chave do CRM não troca sem ter onde gravar
+
+**O que aconteceu.** Às 21:00:04 de Nova York de 19/12, na primeira renovação agendada depois do
+conserto da manhã, o CRM aceitou a troca e emitiu o par novo. No mesmo segundo o banco principal
+recusou a conexão (`upstream connect error ... connection timeout`). A gravação era tentada **uma
+vez só**, e a cópia no projeto GHL Token, que estava de pé, só vinha **depois** dela. O par novo
+sumiu com a função e o guardado passou a responder `400 invalid_grant: This refresh token is
+invalid`. É o mesmo desfecho de 21/09 (H93) com os papéis trocados: lá o banco doente era o outro.
+Só resolve autorizando o app de novo, à mão. O `/oauth/reconnect` do CRM, que dispensaria o clique,
+foi removido (`API endpoint has been removed`).
+
+**Por que o banco recusou.** Máquina de 1 GB com 786 MB em swap. Foram cinco janelas em 8 dias em que
+nem tarefa agendada conseguia abrir conexão (`job startup timeout`): 16/12 11:13, 18/12 12:29 a
+12:49, 18/12 15:16 e 19/12 20:58 a 21:05 (ET). 4,6 dos 5,2 GB do banco são `cron.job_run_details`,
+o registro de execuções do pg_cron desde abril, nunca limpo.
+
+**A regra nova** (`renovarSemPerder`, em `token-refresher.ts`), para a renovação agendada e para a de
+emergência:
+1. Lê os dois bancos e parte do par **mais novo** (pelo `iat`). Se só a cópia gravou da última vez, é
+   dela que se parte.
+2. **Ensaia a gravação** no banco principal: regrava o carimbo da linha com o próprio valor. Não leu
+   ou não gravou em 15 s? **Não troca.** A chave atual vale até 24 h e há cinco renovações por dia.
+3. Troca.
+4. Grava nos dois **ao mesmo tempo**, insistindo por até 60 s, 8 s por tentativa (banco travado não
+   devolve nem erro). Um que confirme já salva. Com o principal salvo, a cópia tem 5 s: não segura
+   quem está sendo atendido.
+
+Se os dois recusarem até o fim, o erro diz `PAR NOVO PERDIDO ... invalid_grant`, que é a palavra que
+o vigia do OS traduz para "a autorização do app se perdeu". A autorização nova (`exchangeAuthCode`)
+grava pelo mesmo caminho.
+
+**Autorização perdida não fica batendo no CRM.** Depois de um `invalid_grant` a renovação de
+emergência espera 5 min naquela instância (era 10 s). Perto do vencimento cada pedido de chave de
+conta disparava uma tentativa.
+
+**Limite conhecido.** Se a função morrer entre a resposta do CRM e a gravação, o par se perde. Na
+rotina agendada o limite subiu de 60 para 120 s, acima do pior caso somado.
+
+**Conferido:** o teste `scripts/test-h143-renovacao.ts` (41 verificações, um mundo falso com uso único
+de verdade) reproduz no código anterior o erro de 19/12 palavra por palavra; 23 proteções desligadas
+uma a uma são percebidas; o ensaio foi provado no banco real com a linha de teste do
+`test-espelho-token.ts`.

@@ -5,12 +5,12 @@
  * 24h (expires_in=86399s); fazemos refresh em <23h pra ter margem.
  *
  * Estratégia:
- *   - Cron Vercel diário (1AM ET) chama /api/cron/refresh-ghl-token
- *   - Endpoint lê TODOS companyIds em "Token Refresher"
- *   - Pra cada um, POST https://services.leadconnectorhq.com/oauth/token
+ *   - pg_cron (02, 08, 14 e 20 h UTC) e cron da Vercel (06 h UTC) chamam /api/cron/refresh-ghl-token
+ *   - Endpoint lista as companies (espelho no banco principal, depois "Token Refresher")
+ *   - Pra cada uma, POST https://services.leadconnectorhq.com/oauth/token
  *     com grant_type=refresh_token + refresh_token salvo
  *   - GHL retorna NOVOS access_token + refresh_token (rotation)
- *   - UPSERT na tabela
+ *   - Grava nos dois bancos (`renovarSemPerder`, H143)
  *
  * Idempotency: cron pode rodar 2x sem problema — refresh sempre dá novo par.
  * Falha em 1 company não bloqueia os outros — agrega erros e reporta.
@@ -23,11 +23,44 @@
 import { createGHLTokenClient } from "@/lib/supabase/admin";
 import { invalidateCompanyTokenCache } from "./company-token-cache";
 import {
-  lerTokenEspelho,
+  ensaiarGravacao,
   gravarTokenEspelho,
+  lerTokenEspelhoOuErro,
   listarCompaniesEspelhadas,
+  parMaisNovo,
+  type TokenEmpresa,
 } from "./company-token-store";
+import { reportError } from "@/lib/admin-signals/report-error";
 import { GHL_API_BASE } from "@/lib/utils/constants";
+
+/** Prazos da renovação (H143). Exportado só para o teste encurtar. */
+export const PRAZOS = {
+  /** Cada tentativa no banco: travado, ele não responde nem com erro. */
+  tentativaMs: 8_000,
+  pausaMs: 1_500,
+  /** Ler e ensaiar, ANTES da troca: aqui desistir não custa nada, a chave atual vale até 24 h. */
+  antesMs: 15_000,
+  /** Gravar, DEPOIS da troca: aqui desistir perde a autorização do app. */
+  depoisMs: 60_000,
+  /** Com o par salvo no banco principal, quanto ainda se espera pela cópia. */
+  folgaDaCopiaMs: 5_000,
+};
+
+const espera = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const textoDoErro = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+
+/** Repete `fn` até dar certo ou o prazo acabar; aí lança o último erro. */
+async function insistir<T>(fn: (sinal: AbortSignal) => Promise<T>, prazoMs: number): Promise<T> {
+  const fim = Date.now() + prazoMs;
+  for (;;) {
+    try {
+      return await fn(AbortSignal.timeout(PRAZOS.tentativaMs));
+    } catch (e) {
+      if (Date.now() + PRAZOS.pausaMs >= fim) throw e;
+      await espera(PRAZOS.pausaMs);
+    }
+  }
+}
 
 /**
  * Endpoint OAuth do GHL.
@@ -96,24 +129,36 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
   return (await r.json()) as GHLTokenResponse;
 }
 
+/** Lê o par da "Token Refresher", a cópia no projeto GHL Token. */
+async function lerCopia(companyId: string, sinal: AbortSignal): Promise<TokenEmpresa | null> {
+  const { data, error } = await createGHLTokenClient()
+    .from("Token Refresher")
+    .select("*")
+    .eq("companyId", companyId)
+    .abortSignal(sinal)
+    .maybeSingle();
+  if (error) throw new Error(`leitura da cópia falhou: ${error.message}`);
+  return (data as TokenEmpresa | null) ?? null;
+}
+
+/** Grava o par na "Token Refresher": o OS e o sync do Five Rings leem de lá. */
+async function gravarCopia(companyId: string, par: TokenEmpresa, sinal: AbortSignal): Promise<void> {
+  const { error } = await createGHLTokenClient()
+    .from("Token Refresher")
+    .upsert({ companyId, ...par }, { onConflict: "companyId" })
+    .abortSignal(sinal);
+  if (error) throw new Error(`gravação da cópia falhou: ${error.message}`);
+}
+
 /**
- * UPSERT do par de tokens (access + refresh rotacionado) na "Token Refresher".
- * Fonte ÚNICA do mapeamento GHLTokenResponse→colunas — usada pelo cron
- * (refreshAllCompanyTokens), pelo self-heal inline (refreshCompanyToken) e pelo
- * exchange inicial (exchangeAuthCode), pra esses três não driftarem.
+ * Guarda o par que o CRM acabou de emitir. Quando chegamos aqui o refresh_token antigo JÁ morreu e
+ * o novo só existe nesta variável: por isso insiste nos dois bancos ao mesmo tempo, e um que
+ * confirme já salva a autorização (a próxima renovação parte do mais novo dos dois).
+ *
+ * Usada pela renovação agendada, pela de emergência e pela autorização nova (exchangeAuthCode).
  */
-async function upsertCompanyTokens(
-  supabase: ReturnType<typeof createGHLTokenClient>,
-  companyId: string,
-  tokens: GHLTokenResponse,
-): Promise<void> {
-  // H93 (2026-09-21) — ESPELHO PRIMEIRO, e é isto que impede o bug se repetir.
-  // O refresh_token do GHL é de USO ÚNICO: quando chegamos aqui o GHL JÁ
-  // rotacionou, então o par novo só existe nesta variável. Gravar antes no banco
-  // principal (saudável) garante que a rotação não se perca se a "Token
-  // Refresher" (projeto separado, instável) estiver fora — foi exatamente assim
-  // que a tabela ficou com um refresh_token morto e a plataforma passou 36h fora.
-  await gravarTokenEspelho(companyId, {
+async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<void> {
+  const par: TokenEmpresa = {
     access_token: tokens.access_token,
     refresh_token: tokens.refresh_token,
     token_type: tokens.token_type,
@@ -124,35 +169,84 @@ async function upsertCompanyTokens(
     refreshTokenId: tokens.refreshTokenId ?? null,
     isBulkInstallation: tokens.isBulkInstallation ? String(tokens.isBulkInstallation) : null,
     updated_at: new Date().toISOString(),
-  });
-  invalidateCompanyTokenCache(companyId);
-
-  const { error } = await supabase.from("Token Refresher").upsert(
-    {
-      companyId, // PK
-      access_token: tokens.access_token,
-      token_type: tokens.token_type,
-      expires_in: tokens.expires_in,
-      refresh_token: tokens.refresh_token, // rotation — GHL devolve novo
-      scope: tokens.scope,
-      userType: tokens.userType ?? "Company",
-      userId: tokens.userId ?? null,
-      refreshTokenId: tokens.refreshTokenId ?? null,
-      isBulkInstallation: tokens.isBulkInstallation
-        ? String(tokens.isBulkInstallation)
-        : null,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: "companyId" },
+  };
+  const noEspelho = insistir(
+    (sinal) =>
+      gravarTokenEspelho(companyId, par, { sinal }).catch((e: { code?: string }) => {
+        // A trava do banco recusa par mais velho que o gravado: outra renovação já passou na frente.
+        if (e.code !== "23514") throw e;
+      }),
+    PRAZOS.depoisMs,
+  ).then(() => null, textoDoErro);
+  const naCopia = insistir((sinal) => gravarCopia(companyId, par, sinal), PRAZOS.depoisMs).then(
+    () => null,
+    textoDoErro,
   );
 
-  // A tabela original é BEST-EFFORT desde o H93: o par já está salvo no espelho,
-  // então uma falha aqui não pode mais derrubar o refresh (era o que perdia a
-  // rotação). Segue sendo escrita porque há outros consumidores lendo dela.
-  if (error) {
-    console.warn(
-      `[token-refresher] espelho OK, mas a "Token Refresher" recusou (company=${companyId}): ${error.message}`,
+  const erroEspelho = await noEspelho;
+  const erroCopia = await (erroEspelho
+    ? naCopia
+    : Promise.race([naCopia, espera(PRAZOS.folgaDaCopiaMs).then(() => "sem resposta a tempo")]));
+  invalidateCompanyTokenCache(companyId);
+
+  if (erroEspelho && erroCopia) {
+    throw new Error(
+      `PAR NOVO PERDIDO, a próxima renovação dará invalid_grant e o app precisa ser autorizado de novo. ` +
+        `Principal: ${erroEspelho}. Cópia: ${erroCopia}`,
     );
+  }
+  if (erroEspelho) {
+    reportError({
+      title: "Chave do CRM renovada, mas só a cópia gravou",
+      feature: "ghl-auth",
+      severity: "high",
+      description:
+        "O banco principal recusou o par novo até o fim do prazo e ele ficou só na Token Refresher. " +
+        "A próxima renovação parte do mais novo dos dois e acerta sozinha.",
+      error: new Error(erroEspelho),
+      metadata: { companyId },
+    });
+  } else if (erroCopia) {
+    console.warn(`[token-refresher] principal OK, cópia recusou (company=${companyId}): ${erroCopia}`);
+  }
+}
+
+/**
+ * Renova o par de UMA empresa sem arriscar perdê-lo (H143).
+ *
+ * O CRM troca o refresh_token a cada uso. Em 19/12/2026, às 21:00:04 ET, ele aceitou a renovação e,
+ * no mesmo segundo, o banco principal recusou a conexão: a gravação era tentada uma vez só, a cópia
+ * vinha depois dela, e a autorização do app se perdeu.
+ *
+ *   1. Lê os dois bancos e parte do par mais novo.
+ *   2. Ensaia a gravação. Não gravou? Não troca: a chave atual continua valendo.
+ *   3. Troca.
+ *   4. Guarda nos dois, insistindo.
+ */
+async function renovarSemPerder(companyId: string): Promise<GHLTokenResponse> {
+  for (let volta = 1; ; volta++) {
+    const [espelho, copia] = await Promise.all([
+      insistir((sinal) => lerTokenEspelhoOuErro(companyId, sinal), PRAZOS.antesMs).catch((e) => {
+        throw new Error(`renovação adiada, o banco principal não respondeu: ${textoDoErro(e)}`);
+      }),
+      // A cópia fora não impede: com o principal de pé, é dele que se parte.
+      lerCopia(companyId, AbortSignal.timeout(PRAZOS.tentativaMs)).catch(() => null),
+    ]);
+    const par = parMaisNovo(espelho, copia);
+    if (!par?.refresh_token) throw new Error(`Sem refresh_token pra companyId=${companyId}`);
+
+    if (espelho?.updated_at) {
+      const carimbo = espelho.updated_at;
+      const intacta = await insistir((s) => ensaiarGravacao(companyId, carimbo, s), PRAZOS.antesMs).catch((e) => {
+        throw new Error(`renovação adiada, o banco principal não está gravando: ${textoDoErro(e)}`);
+      });
+      // Outra renovação gravou entre a leitura e o ensaio: o que lemos já morreu. Lê de novo.
+      if (!intacta && volta < 3) continue;
+    }
+
+    const tokens = await refreshOneToken(par.refresh_token);
+    await guardarPar(companyId, tokens);
+    return tokens;
   }
 }
 
@@ -186,8 +280,10 @@ async function upsertCompanyTokens(
 // COOLDOWN_MS — se o refresh_token estiver genuinamente revogado (precisa
 // re-auth), evita repetir o storm de 401.
 const inFlightRefresh = new Map<string, Promise<GHLTokenResponse>>();
-const lastRefreshFailAt = new Map<string, number>();
+const ultimaFalha = new Map<string, { em: number; pausaMs: number }>();
 const REFRESH_FAIL_COOLDOWN_MS = 10_000;
+/** Autorização perdida não volta por insistência: só com o app autorizado de novo (H143). */
+const COOLDOWN_AUTORIZACAO_PERDIDA_MS = 5 * 60_000;
 
 export async function refreshCompanyToken(
   companyId: string,
@@ -195,53 +291,30 @@ export async function refreshCompanyToken(
   const inFlight = inFlightRefresh.get(companyId);
   if (inFlight) return inFlight; // junta na chamada em voo — não dispara outra
 
-  const failedAt = lastRefreshFailAt.get(companyId);
-  if (failedAt && Date.now() - failedAt < REFRESH_FAIL_COOLDOWN_MS) {
+  const falha = ultimaFalha.get(companyId);
+  if (falha && Date.now() - falha.em < falha.pausaMs) {
     throw new Error(
-      `refresh em cooldown pra companyId=${companyId} (falhou há <${REFRESH_FAIL_COOLDOWN_MS}ms — ` +
+      `refresh em cooldown pra companyId=${companyId} (falhou há menos de ${falha.pausaMs}ms: ` +
         `provável refresh_token revogado: precisa RE-AUTORIZAR o app, não adianta retry)`,
     );
   }
 
-  const p = doRefreshCompanyToken(companyId);
+  const p = renovarSemPerder(companyId);
   inFlightRefresh.set(companyId, p);
   try {
     const tokens = await p;
-    lastRefreshFailAt.delete(companyId);
+    ultimaFalha.delete(companyId);
     return tokens;
   } catch (e) {
-    lastRefreshFailAt.set(companyId, Date.now());
+    const perdida = /invalid_grant|refresh token is invalid/i.test(textoDoErro(e));
+    ultimaFalha.set(companyId, {
+      em: Date.now(),
+      pausaMs: perdida ? COOLDOWN_AUTORIZACAO_PERDIDA_MS : REFRESH_FAIL_COOLDOWN_MS,
+    });
     throw e;
   } finally {
     inFlightRefresh.delete(companyId);
   }
-}
-
-async function doRefreshCompanyToken(
-  companyId: string,
-): Promise<GHLTokenResponse> {
-  const supabase = createGHLTokenClient();
-
-  // H93: espelho primeiro — com o projeto de tokens fora, esta leitura era o que
-  // impedia até o self-heal de rodar.
-  let refreshToken = (await lerTokenEspelho(companyId).catch(() => null))?.refresh_token;
-  let erroLegado = "";
-  if (!refreshToken) {
-    const { data, error } = await supabase
-      .from("Token Refresher")
-      .select('"companyId", refresh_token')
-      .eq("companyId", companyId)
-      .single();
-    refreshToken = (data as { refresh_token?: string } | null)?.refresh_token;
-    erroLegado = error ? `: ${error.message}` : "";
-  }
-  if (!refreshToken) {
-    throw new Error(`Sem refresh_token pra companyId=${companyId}${erroLegado}`);
-  }
-
-  const tokens = await refreshOneToken(refreshToken);
-  await upsertCompanyTokens(supabase, companyId, tokens);
-  return tokens;
 }
 
 /**
@@ -249,7 +322,6 @@ async function doRefreshCompanyToken(
  * Chamado pelo cron Vercel diário.
  */
 export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
-  const supabase = createGHLTokenClient();
   const result: RefreshResult = {
     total: 0,
     refreshed: 0,
@@ -259,34 +331,30 @@ export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
 
   // H93: espelho primeiro. O cron de 21/09 crashou em `Token Refresher read
   // failed: connection timeout` e por isso o token venceu sem renovação.
-  let rows = await listarCompaniesEspelhadas().catch(() => []);
-  if (rows.length === 0) {
-    const { data, error } = await supabase
+  const limite = () => AbortSignal.timeout(PRAZOS.tentativaMs);
+  let empresas = (await listarCompaniesEspelhadas(limite()).catch(() => [])).map((r) => r.companyId);
+  if (empresas.length === 0) {
+    const { data, error } = await createGHLTokenClient()
       .from("Token Refresher")
-      .select('"companyId", refresh_token');
+      .select('"companyId"')
+      .abortSignal(limite());
     if (error) {
       throw new Error(`Token Refresher read failed: ${error.message}`);
     }
-    rows = (data || []) as Array<{ companyId: string; refresh_token: string }>;
-  }
-  if (rows.length === 0) {
-    return result;
+    empresas = ((data || []) as Array<{ companyId: string }>).map((r) => r.companyId);
   }
 
-  result.total = rows.length;
+  result.total = empresas.length;
 
-  for (const row of rows) {
+  for (const companyId of empresas) {
     try {
-      const tokens = await refreshOneToken(row.refresh_token);
-      await upsertCompanyTokens(supabase, row.companyId, tokens);
+      await renovarSemPerder(companyId);
       result.refreshed++;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       result.failed++;
-      result.failures.push({ companyId: row.companyId, error: msg.slice(0, 500) });
-      console.error(
-        `[token-refresher] FAIL company=${row.companyId}: ${msg.slice(0, 300)}`,
-      );
+      result.failures.push({ companyId, error: msg.slice(0, 500) });
+      console.error(`[token-refresher] FAIL company=${companyId}: ${msg.slice(0, 300)}`);
     }
   }
 
@@ -339,8 +407,7 @@ export async function exchangeAuthCode(params: {
     throw new Error("OAuth response sem companyId — não dá pra UPSERT na tabela");
   }
 
-  const supabase = createGHLTokenClient();
-  await upsertCompanyTokens(supabase, tokens.companyId, tokens);
+  await guardarPar(tokens.companyId, tokens);
 
   return tokens;
 }

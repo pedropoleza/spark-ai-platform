@@ -20,7 +20,7 @@ function check(nome: string, cond: boolean, extra = "") {
 }
 
 async function main() {
-  const { lerTokenEspelho, gravarTokenEspelho, listarCompaniesEspelhadas } =
+  const { lerTokenEspelho, gravarTokenEspelho, listarCompaniesEspelhadas, ensaiarGravacao } =
     await import("@/lib/ghl/company-token-store");
   const { createAdminClient } = await import("@/lib/supabase/admin");
   const CO = "__TESTE_ESPELHO_H93__";
@@ -46,6 +46,14 @@ async function main() {
   console.log("\n=== renovação (escrita normal) sempre grava ===");
   await gravarTokenEspelho(CO, { access_token: "novo", refresh_token: "rt-novo", expires_in: 86399, updated_at: novo });
   check("par novo entra", (await lerTokenEspelho(CO))?.refresh_token === "rt-novo");
+
+  console.log("\n=== ensaio de gravação (H143) ===");
+  const antes = await lerTokenEspelho(CO);
+  const limite = () => AbortSignal.timeout(8_000);
+  check("acha a linha pelo carimbo que o banco devolveu", await ensaiarGravacao(CO, antes!.updated_at!, limite()));
+  check("e não muda nada", JSON.stringify(await lerTokenEspelho(CO)) === JSON.stringify(antes));
+  check("carimbo antigo: avisa que a linha mudou", (await ensaiarGravacao(CO, velho, limite())) === false);
+  check("e também não muda nada", JSON.stringify(await lerTokenEspelho(CO)) === JSON.stringify(antes));
 
   console.log("\n=== O INCIDENTE: backfill com par ATRASADO ===");
   await gravarTokenEspelho(CO, {
