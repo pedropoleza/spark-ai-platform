@@ -10,7 +10,7 @@
 import { resolveContact } from "@/lib/account-assistant/contact-resolver/resolve";
 import {
   lerCompanyTokenCache,
-  gravarCompanyTokenCache,
+  lembrarCompanyToken,
   invalidateCompanyTokenCache,
 } from "@/lib/ghl/company-token-cache";
 import { isCompanyTokenNearExpiry } from "@/lib/ghl/auth";
@@ -83,28 +83,28 @@ async function main() {
   const emitido = (hAtras: number) => new Date(agora - hAtras * 3600_000).toISOString();
 
   invalidateCompanyTokenCache();
-  gravarCompanyTokenCache("CO", { access_token: "novo", companyId: "CO", expires_in: 86399, updated_at: emitido(1) });
+  lembrarCompanyToken("CO", { access_token: "novo", companyId: "CO", expires_in: 86399, updated_at: emitido(1) });
   check("token de 1h atrás (dura 24h) serve do cache",
     lerCompanyTokenCache("CO", isCompanyTokenNearExpiry)?.access_token === "novo");
 
   invalidateCompanyTokenCache();
-  gravarCompanyTokenCache("CO", { access_token: "vencendo", companyId: "CO", expires_in: 86399, updated_at: emitido(23) });
+  lembrarCompanyToken("CO", { access_token: "vencendo", companyId: "CO", expires_in: 86399, updated_at: emitido(23) });
   check("token a <1h de vencer NÃO serve do cache (relê o banco)",
     lerCompanyTokenCache("CO", isCompanyTokenNearExpiry) === null);
 
   invalidateCompanyTokenCache();
-  gravarCompanyTokenCache("CO", { access_token: "morto", companyId: "CO", expires_in: 86399, updated_at: emitido(40) });
+  lembrarCompanyToken("CO", { access_token: "morto", companyId: "CO", expires_in: 86399, updated_at: emitido(40) });
   check("token JÁ vencido NÃO serve do cache (é o caso do apagão)",
     lerCompanyTokenCache("CO", isCompanyTokenNearExpiry) === null);
 
   invalidateCompanyTokenCache();
-  gravarCompanyTokenCache("CO", { access_token: "x", companyId: "CO", expires_in: 86399, updated_at: emitido(1) });
+  lembrarCompanyToken("CO", { access_token: "x", companyId: "CO", expires_in: 86399, updated_at: emitido(1) });
   invalidateCompanyTokenCache("CO");
-  check("invalidate mata a entrada (é o que o upsert do refresh chama)",
+  check("invalidate mata a entrada",
     lerCompanyTokenCache("CO", isCompanyTokenNearExpiry) === null);
 
   invalidateCompanyTokenCache();
-  gravarCompanyTokenCache("CO", { access_token: "semmeta", companyId: "CO", expires_in: null, updated_at: null });
+  lembrarCompanyToken("CO", { access_token: "semmeta", companyId: "CO", expires_in: null, updated_at: null });
   check("sem metadados de validade → serve (isCompanyTokenNearExpiry é fail-safe false)",
     lerCompanyTokenCache("CO", isCompanyTokenNearExpiry)?.access_token === "semmeta");
 
