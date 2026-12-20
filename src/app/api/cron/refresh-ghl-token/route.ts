@@ -14,12 +14,15 @@
 
 import { NextResponse } from "next/server";
 import { refreshAllCompanyTokens } from "@/lib/ghl/token-refresher";
+import { encherReserva } from "@/lib/ghl/reserva-de-conta";
 import { reportError } from "@/lib/admin-signals/report-error";
 import { isAuthorizedCron } from "@/lib/utils/cron-auth";
 
 export const dynamic = "force-dynamic";
 // H143: depois da troca a gravação insiste por até 60 s nos dois bancos; morrer antes perde a chave.
 export const maxDuration = 120;
+/** Depois disto a reserva para de encher e a resposta sai: o que faltar entra na próxima rodada. */
+const PRAZO_DA_RESERVA_MS = 100_000;
 
 export async function GET(req: Request) {
   if (!isAuthorizedCron(req)) {
@@ -34,6 +37,17 @@ export async function GET(req: Request) {
       `[cron:refresh-ghl-token] ${result.refreshed}/${result.total} refreshed, ` +
         `${result.failed} failed in ${durationMs}ms`,
     );
+
+    // H144: com a chave da agência em dia, guarda uma chave própria para cada conta em uso. É o que
+    // segura os clientes se a da agência morrer. Falha aqui nunca vira falha da renovação.
+    const reserva = [];
+    for (const { companyId, accessToken } of result.renovadas) {
+      const placar = await encherReserva(companyId, accessToken, startTs + PRAZO_DA_RESERVA_MS).catch((e) => ({
+        erro: e instanceof Error ? e.message : String(e),
+      }));
+      reserva.push({ companyId, ...placar });
+      console.log(`[cron:refresh-ghl-token] reserva de contas: ${JSON.stringify(placar)}`);
+    }
 
     // Fix silent-failure 2026-06-10: refreshAllCompanyTokens() agrega os erros
     // por company e RETORNA NORMAL — então até "0/N renovados" caía aqui no
@@ -96,6 +110,7 @@ export async function GET(req: Request) {
         refreshed: result.refreshed,
         failed: result.failed,
         failures: result.failures,
+        reserva,
         duration_ms: durationMs,
       },
       // 500 em falha total → Vercel cron loga o run como failed também (não fica

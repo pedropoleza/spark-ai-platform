@@ -7,7 +7,8 @@ import {
 } from "./company-token-cache";
 import { GHL_API_BASE, GHL_API_VERSION } from "@/lib/utils/constants";
 import type { GHLTokenResponse } from "@/types/ghl";
-import { LIMITE_DA_LEITURA_MS } from "./crm-fora";
+import { ehCrmForaDoAr, LIMITE_DA_LEITURA_MS, motivoDaQueda } from "./crm-fora";
+import { chaveDaReserva } from "./reserva-de-conta";
 import { refreshCompanyToken } from "./token-refresher";
 import { reportError } from "@/lib/admin-signals/report-error";
 
@@ -328,6 +329,31 @@ function realLocationTokenDeps(): LocationTokenDeps {
 }
 
 /**
+ * H144: a chave da agência não emite, mas a conta tem uma guardada com renovação própria. Só vale
+ * para queda: conta inativa ou sem o app continua recebendo o erro dela.
+ */
+async function usarReserva(companyId: string, locationId: string, erro: unknown): Promise<string> {
+  const guardada = ehCrmForaDoAr(erro)
+    ? await chaveDaReserva(companyId, locationId).catch((e) => {
+        console.warn(`[GHL] reserva indisponível (location=${locationId}): ${e?.message}`);
+        return null;
+      })
+    : null;
+  if (!guardada) throw erro;
+  reportError({
+    title: "Chave de conta veio da reserva: a da agência não emitiu",
+    feature: "ghl-auth",
+    severity: "high",
+    description:
+      "O atendimento segue, mas só nas contas que têm reserva. Se repetir, a chave da agência parou: " +
+      "ver os sinais do cron refresh-ghl-token.",
+    error: new Error(motivoDaQueda(erro)),
+    metadata: { companyId, locationId },
+  });
+  return guardada;
+}
+
+/**
  * Gera (e cacheia) um location token a partir do company token.
  * Usa mutex `inFlightTokenRefresh` pra coalescer requests paralelas
  * concorrentes — só 1 fetch real ao /oauth/locationToken, restantes
@@ -359,7 +385,7 @@ export async function getLocationToken(
         companyId,
         locationId,
         realLocationTokenDeps(),
-      );
+      ).catch((e) => usarReserva(companyId, locationId, e));
 
       // Cachear por 20 minutos (token GHL expira em ~24h, mas renovamos com frequencia)
       tokenCache.set(cacheKey, {

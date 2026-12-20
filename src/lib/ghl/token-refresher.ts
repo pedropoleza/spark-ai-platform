@@ -32,37 +32,11 @@ import {
 } from "./company-token-store";
 import { reportError } from "@/lib/admin-signals/report-error";
 import { GHL_API_BASE } from "@/lib/utils/constants";
+import { espera, insistir, PRAZOS } from "./insistir";
 
-/** Prazos da renovação (H143). Exportado só para o teste encurtar. */
-export const PRAZOS = {
-  /** Cada tentativa no banco: travado, ele não responde nem com erro. */
-  tentativaMs: 8_000,
-  pausaMs: 1_500,
-  /** Ler e ensaiar, ANTES da troca: aqui desistir não custa nada, a chave atual vale até 24 h. */
-  antesMs: 15_000,
-  /** Sem resposta da troca neste tempo, sai outra tentativa (a anterior continua valendo). */
-  trocaMs: 10_000,
-  /** Gravar, DEPOIS da troca: aqui desistir perde a autorização do app. */
-  depoisMs: 60_000,
-  /** Com o par salvo no banco principal, quanto ainda se espera pela cópia. */
-  folgaDaCopiaMs: 5_000,
-};
+export { PRAZOS };
 
-const espera = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const textoDoErro = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
-
-/** Repete `fn` até dar certo ou o prazo acabar; aí lança o último erro. */
-async function insistir<T>(fn: (sinal: AbortSignal) => Promise<T>, prazoMs: number): Promise<T> {
-  const fim = Date.now() + prazoMs;
-  for (;;) {
-    try {
-      return await fn(AbortSignal.timeout(PRAZOS.tentativaMs));
-    } catch (e) {
-      if (Date.now() + PRAZOS.pausaMs >= fim) throw e;
-      await espera(PRAZOS.pausaMs);
-    }
-  }
-}
 
 /**
  * Endpoint OAuth do GHL.
@@ -93,13 +67,15 @@ export interface RefreshResult {
   refreshed: number;
   failed: number;
   failures: Array<{ companyId: string; error: string }>;
+  /** Quem renovou agora, com a chave nova: é com ela que se enche a reserva de contas (H144). */
+  renovadas: Array<{ companyId: string; accessToken: string }>;
 }
 
 /**
  * Refresh de 1 token usando o refresh_token salvo.
  * Lança erro em falha (caller agrega).
  */
-async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> {
+async function refreshOneToken(refreshToken: string, tipo: "Company" | "Location"): Promise<GHLTokenResponse> {
   const clientId = process.env.GHL_CLIENT_ID;
   const clientSecret = process.env.GHL_CLIENT_SECRET;
   if (!clientId || !clientSecret) {
@@ -111,7 +87,7 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
     client_secret: clientSecret,
     grant_type: "refresh_token",
     refresh_token: refreshToken,
-    user_type: "Company",
+    user_type: tipo,
   });
 
   const r = await fetch(oauthTokenUrl(), {
@@ -137,10 +113,10 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
  * então repetir é seguro, e é o que salva a autorização quando a conexão cai depois da troca.
  * Repete também a recusa: duas trocas no mesmo instante fazem uma delas ouvir invalid_grant à toa.
  */
-async function trocar(refreshToken: string): Promise<GHLTokenResponse> {
+export async function trocar(refreshToken: string, tipo: "Company" | "Location" = "Company"): Promise<GHLTokenResponse> {
   const tentativas: Promise<GHLTokenResponse>[] = [];
   for (let i = 0; i < 3; i++) {
-    const esta = refreshOneToken(refreshToken);
+    const esta = refreshOneToken(refreshToken, tipo);
     tentativas.push(esta);
     const veio = await Promise.race([
       esta.then(() => true, () => espera(PRAZOS.pausaMs)),
@@ -352,6 +328,7 @@ export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
     refreshed: 0,
     failed: 0,
     failures: [],
+    renovadas: [],
   };
 
   // H93: espelho primeiro. O cron de 21/09 crashou em `Token Refresher read
@@ -373,7 +350,8 @@ export async function refreshAllCompanyTokens(): Promise<RefreshResult> {
 
   for (const companyId of empresas) {
     try {
-      await renovarSemPerder(companyId);
+      const { access_token } = await renovarSemPerder(companyId);
+      result.renovadas.push({ companyId, accessToken: access_token });
       result.refreshed++;
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
