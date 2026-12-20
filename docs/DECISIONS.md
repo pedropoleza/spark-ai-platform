@@ -2031,3 +2031,26 @@ turno mudo é pior.
 - **O recado diz o que fazer na dúvida**, porque é na dúvida que ela pensa alto. Medido no laboratório, 3 minutos
   por versão, nos dois agentes: sem essa frase, "Pode ser" (duas opções na mesa) marcava a primeira em 5 de 6; com
   "Se ficou em dúvida, pergunte a ela", perguntou qual em 12 de 12 respostas ambíguas e marcou em 12 de 12 claras.
+
+## H148 (2026-12-20): dois follow-ups colados às 8h
+
+**O que aconteceu.** A Hilda (Alves Cury) recebeu dois follow-ups às 08:00:39 e 08:00:53 de 20/12. A sequência
+da Bruna nasceu em 19/12 às 17:52:30 (ET); o toque 2 caía às 22:07:30 e o 3 às 07:45:30, os dois fora da janela de
+envio (8h às 21h no relógio do lead), e cada toque era empurrado sozinho para as 8h. Em 30 dias, 27 de 287 toques
+enviados saíram menos de 10 minutos depois do anterior, em 21 leads de 5 agentes.
+
+**Decisão.** `espacarNaJanela` (`janela-de-envio.ts`) leva a sequência inteira para a janela de uma vez: o toque que
+colaria no anterior sai 4 horas depois dele, ou com a distância que tinha antes, se era menor, e volta para dentro
+da janela. Vale para os dois modos (curva da IA e passos manuais), no fuso do lead e com o deslocamento do H133.
+
+- **Só adia, e só o que colaria.** Nenhum toque sai antes do que sairia, e a sequência sem toque colado sai idêntica.
+  O teste reproduz as 7 linhas reais de 5 leads e sorteia 4.000 sequências em 8 fusos, com troca de horário.
+- **Por que 4 horas e não a distância original inteira.** Manter as 9h38 entre os toques 2 e 3 da Hilda levava o 3
+  para 17:38 e arrastava o resto da semana para o fim da tarde (13:12, 20:29, 16:55). Com o teto, só o toque 3
+  muda (12:00) e os outros saem como antes.
+- **A regra é "colaria", não "o empurrado é maior".** Comparar o horário novo com o antigo mexia em toque que não
+  colava nos fusos de meia hora, onde o ajuste da janela não cai na hora cheia.
+- **Passos fora de ordem** (o banco aceita) saem como sempre saíram.
+- **Fica de fora:** o adiamento do H141 (CRM fora do ar), que já dá lugar ao próximo toque quando ele chega em menos
+  de 1 hora; e as sequências já gravadas, que não são recalculadas. A única pendente colada em 20/12, da Deysia
+  (Bruna, toques 2 e 3 às 8h de 21/12), foi espaçada à mão para 8h e 12h.

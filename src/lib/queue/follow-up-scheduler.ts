@@ -28,7 +28,7 @@ import type { DeactivationRule, TargetingRules } from "@/types/agent";
 import { isWalletBlocked } from "@/lib/billing/wallet-block";
 import { executeReactionRules } from "@/lib/ai/reaction-engine";
 import type { FollowUpConfig, AutomationRule } from "@/types/agent";
-import { ajustarParaJanela } from "@/lib/queue/janela-de-envio";
+import { ajustarParaJanela, espacarNaJanela } from "@/lib/queue/janela-de-envio";
 import { fusoDoEstado } from "@/lib/queue/lead-timezone";
 import { formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
 // Caso Alves Cury 2026-08-31: guardas determinísticas do follow-up (pergunta
@@ -276,11 +276,15 @@ export async function scheduleFollowUps(params: {
       const primeiro = Date.now() + primeiroDelayMin * 60_000;
       if (primeiro < alvo) deslocamentoMs = alvo - primeiro;
     }
-    const emJanela = (d: Date) => ajustarParaJanela(new Date(d.getTime() + deslocamentoMs), tzJanela).toISOString();
+    // H148: a sequência inteira vai para a janela de uma vez, sem dois toques colados às 8h.
+    const agora = Date.now();
+    const naJanela = (delaysMin: number[]) =>
+      espacarNaJanela(delaysMin.map((m) => new Date(agora + m * 60_000 + deslocamentoMs)), tzJanela).map((d) => d.toISOString());
 
     // Monta a sequência nova e insere em LOTE (era N inserts separados).
     const rows: Array<Record<string, unknown>> = [];
     if (followUpConfig.mode === "manual") {
+      const quando = naJanela(followUpConfig.manual_steps.map((step) => step.delay_minutes));
       for (let i = 0; i < followUpConfig.manual_steps.length; i++) {
         const step = followUpConfig.manual_steps[i];
         rows.push({
@@ -289,7 +293,7 @@ export async function scheduleFollowUps(params: {
           contact_id: contactId,
           conversation_id: conversationId,
           attempt_number: i + 1,
-          scheduled_at: emJanela(new Date(Date.now() + step.delay_minutes * 60 * 1000)),
+          scheduled_at: quando[i],
           custom_message: step.custom_message || null,
           status: "pending",
         });
@@ -308,15 +312,17 @@ export async function scheduleFollowUps(params: {
       // (t=0 na curva), então floor aqui já resolve o toque cedo demais.
       const minDelay = Math.max(followUpConfig.min_delay_minutes || 60, FIRST_TOUCH_FLOOR_MIN);
       const maxDelay = followUpConfig.max_delay_minutes || 10080; // 7 dias
+      const quando = naJanela(
+        Array.from({ length: maxAttempts }, (_, i) => calculateCumulativeDelay(i + 1, intensity, maxAttempts, minDelay, maxDelay)),
+      );
       for (let i = 0; i < maxAttempts; i++) {
-        const totalDelayMinutes = calculateCumulativeDelay(i + 1, intensity, maxAttempts, minDelay, maxDelay);
         rows.push({
           agent_id: agentId,
           location_id: locationId,
           contact_id: contactId,
           conversation_id: conversationId,
           attempt_number: i + 1,
-          scheduled_at: emJanela(new Date(Date.now() + totalDelayMinutes * 60 * 1000)),
+          scheduled_at: quando[i],
           status: "pending",
         });
       }

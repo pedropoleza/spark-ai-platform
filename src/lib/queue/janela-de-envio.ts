@@ -72,3 +72,31 @@ export function ajustarParaJanela(
   }
   return quando; // fuso inválido/janela impossível: não trava o agendamento
 }
+
+/** H148: distância mínima entre dois toques seguidos (ou a original, se era menor). */
+export const ESPACO_ENTRE_TOQUES_MS = 4 * 60 * 60 * 1000;
+
+/**
+ * H148 (20/12/2026): os toques de uma sequência, cada um empurrado para a janela sem colar no anterior.
+ *
+ * Cada toque era calculado sozinho e depois empurrado para a janela: dois que caíam na mesma noite saíam
+ * juntos às 8h, com segundos de diferença (21 leads em 30 dias; a Hilda, da Alves Cury, recebeu dois às
+ * 08:00:39 e 08:00:53 de 20/12). Agora o toque fica a 4 h do anterior, ou à distância que tinha antes, se
+ * era menor. Só adia, e só o que colaria: os outros saem como antes.
+ */
+export function espacarNaJanela(crus: Date[], tz: string, janela: JanelaDeEnvio = JANELA_PADRAO): Date[] {
+  const saida: Date[] = [];
+  crus.forEach((cru, i) => {
+    let quando = ajustarParaJanela(cru, tz, janela);
+    // Só entre toques em ordem: sequência fora de ordem sai como sempre saiu.
+    if (i > 0 && cru.getTime() > crus[i - 1].getTime()) {
+      const espaco = Math.min(cru.getTime() - crus[i - 1].getTime(), ESPACO_ENTRE_TOQUES_MS);
+      // Só o toque que colaria no anterior muda: vai para depois dele, e de novo para dentro da janela.
+      if (quando.getTime() - saida[i - 1].getTime() < espaco) {
+        quando = ajustarParaJanela(new Date(saida[i - 1].getTime() + espaco), tz, janela);
+      }
+    }
+    saida.push(quando);
+  });
+  return saida;
+}
