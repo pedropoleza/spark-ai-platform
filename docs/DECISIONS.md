@@ -1827,3 +1827,33 @@ respondendo tarde, seis instâncias ao mesmo tempo), o código anterior perdia a
 rodadas; o final, em nenhuma de 2.800. Nas manadas (cinco ou dez instâncias em até 3 s, com os bancos
 saudáveis, lentos ou recusando 5% dos pedidos, e com a chave já vencida), o anterior perdia 428 de 6.000
 com as recusas; o final, nenhuma de 7.500, e sempre com uma troca só.
+
+## H144 (2026-12-20): reserva de chaves de conta, para a IA não parar junto com a chave da agência
+
+**Por que.** Toda chave de conta é emitida com a chave da agência. Quando a da agência morre, param
+todas as contas de uma vez: 36 h em 21/09 e 14 h em 19/12/2026. Desde o H141 o lead espera na fila, mas
+continua sem resposta, e só um administrador da agência resolve.
+
+**O que muda.** Cada chave de conta traz a **sua própria renovação**, que não passa pela da agência
+(provado em 19/12 na conta da Spark, com a autorização da agência já perdida: renova, convive com outras
+chaves da mesma conta e mantém as permissões). A tabela `ghl_reserva_de_conta` guarda uma por conta em
+uso (agente ativo ou alguém usando o SparkBot: 130 contas).
+
+1. **Encher:** a renovação agendada, depois de salvar o par da agência, pede uma chave nova para cada
+   conta sem reserva nas últimas 20 h, 5 por vez, e para aos 200 s da rota. Conta pausada falha sozinha,
+   e falha aqui nunca vira falha da renovação.
+2. **Usar:** só quando a emissão normal falha por queda (`ehCrmForaDoAr`), no ponto único por onde passa
+   todo pedido ao CRM (`getLocationToken`). Conta inativa ou sem o app continua recebendo o erro dela.
+3. **Perto do fim** (menos de 30 min), a chave guardada se renova sozinha, com a mesma troca do H143
+   (repete, e o par que chegar tarde também é gravado). Assim a reserva atravessa dias. A gravação
+   insiste por trás: a chave recém-emitida já serve para quem está esperando.
+4. Cada uso deixa um sinal no painel: a chave da agência continua precisando de conserto.
+
+**O que não cobre:** o OS e o sync do Five Rings, que leem a chave da agência direto do projeto GHL
+Token, e conta que entrou em uso depois da última renovação.
+
+**Segurança.** A tabela tem RLS sem nenhuma política: só o servidor lê. A chave da agência, que abre
+todas as contas, já mora no mesmo banco.
+
+**Conferido:** `scripts/test-h144-reserva.ts` (30 verificações, mundo falso) e 29 proteções desligadas uma
+a uma, todas percebidas.
