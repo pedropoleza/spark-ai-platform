@@ -1739,8 +1739,12 @@ mostrou o que a bateria não cobria: para a lead da Califórnia, que ouviu "10 d
 primeira opção" marcava as 8 da manhã em 8 de 8. Às 11 da conta são 8 da manhã lá, cedo demais para oferecer,
 mas é o primeiro horário da lista, e o modelo voltava à lista para copiar a hora. Nos casos de antes a
 primeira oferecida era também a primeira da lista, e o erro não tinha como aparecer. Com o start_time junto
-de cada opção: 21 de 21 na Califórnia (eram 14 de 21) e nenhum dos outros casos piorou (97 de 106 na Bruna,
-26 de 26 no Bruno). Caso de teste em que o certo e o padrão dão a mesma resposta não prova nada.
+de cada opção a bateria deu 21 de 21 na Califórnia (eram 14 de 21) e nenhum dos outros casos piorou (97 de
+106 na Bruna, 26 de 26 no Bruno). Caso de teste em que o certo e o padrão dão a mesma resposta não prova nada.
+
+> 🔴 **Correção (2026-12-20, H145): não bastou.** As 21 repetições saíram no mesmo minuto, e o prompt leva a
+> hora: foi uma medida só, repetida 21 vezes. Espalhada por sete minutos, a mesma resposta ainda marcava as 8
+> da manhã em 10 de 21.
 
 **Leitura das nossas ofertas:** das 826 mensagens reais com 2 horas ou mais (90 dias), 672 têm ordem e
 nenhuma saiu errada, nem tirando da agenda um horário de cada vez. As outras ficam com o texto de antes.

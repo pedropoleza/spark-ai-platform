@@ -329,6 +329,14 @@ async function main() {
   daCalifornia();
   const k3 = (await noLab("a primeira", undefined, [doTopo])).r;
   t("e no laboratório igual", k3.response?.actions?.length === 0 && !!k3.agenda_guard?.agendamento_retirado && !!k3.response.message?.[0].startsWith("Só para eu marcar certinho"), k3);
+  // Respondeu citando a oferta: as horas e o "ET" da citação são nossos, não dele.
+  const citando = "↩️ Reply menssage: Tem amanhã, 12/18, às 11 da manhã no seu horário (2 PM ET) ou às 4 da tarde no seu horário (7 PM ET). Qual fica melhor?\n➡️ Message: a primeira";
+  daCalifornia();
+  const k5 = await turno("2026-12-17T17:45:00-05:00", citando, marca("2026-12-18T11:00:00-05:00"));
+  daCalifornia();
+  const k6 = (await noLab(citando, undefined, [marca("2026-12-18T11:00:00-05:00")])).r;
+  t("citou a nossa oferta: a hora da citação não é pedido dele, nem na produção nem no laboratório", k5.agendou === -1 && !!k5.enviadas[0]?.startsWith("Só para eu marcar certinho") && !!k6.agenda_guard?.agendamento_retirado, { k5: k5.enviadas, k6 });
+  daCalifornia();
   const k4 = await turno("2026-12-17T17:50:00-05:00", "sexta às 7 da manhã pode?", marca("2026-12-18T10:00:00-05:00"));
   t("ele pediu a hora: marca direto", k4.chamadas === 1 && !!k4.inicio?.startsWith("2026-12-18T10:00"), { chamadas: k4.chamadas, inicio: k4.inicio });
   const OFERTA = ["2026-12-17T11:50:00-05:00", "Consigo hoje, 12/17.", "Às 2 da tarde ET ou às 6 da noite ET?"] as const;
