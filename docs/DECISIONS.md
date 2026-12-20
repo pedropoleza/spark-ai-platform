@@ -1670,3 +1670,38 @@ criados pelos próprios consertos da primeira), todos com cena própria hoje. O
 banco simulado de `test-h140-turno-completo` e de `test-targeting-exclusao-ativa` ganhou a chave de
 agência, porque a fila agora confere a chave antes do turno. Suíte inteira nos dois códigos: nenhuma
 diferença.
+
+## H142 (2026-12-19): "a primeira" é uma escolha, e sai marcada
+
+**O que aconteceu.** No laboratório de 17/12, com a reunião o quanto antes (H140) ligada, em 5 de 13
+conversas o lead respondeu "a primeira" e a IA perguntou de novo qual dos dois, ou se podia confirmar.
+No mesmo turno o modelo lia a escolha e a ordem de oferecer as 2 opções mais próximas, e oferecia. Em
+18/12 a opção foi ligada pelo painel na Bruna (Alves Cury), antes deste conserto.
+
+**Decisões**
+1. **A posição é um fato do texto, e quem lê é o código** (`escolha-curta.ts`): "a primeira", "pode ser
+   a segunda opção", "o mais cedo", ou "pode ser" quando havia uma opção só. Vira o horário exato da
+   última oferta, na ordem em que o lead leu. Só resolve a fala que é escolha e mais nada: dia, hora,
+   recusa, dúvida ou qualquer palavra fora da lista continua com o modelo.
+   - "A segunda" também é segunda-feira. Se a 1ª opção cai numa segunda, fica com o modelo.
+   - "Primeiro eu quero saber o preço" é advérbio. Isso apareceu lendo 276 mensagens reais com cara de
+     posição; nenhum exemplo inventado tinha pego.
+   - A oferta vale na nossa última fala, ou na anterior se a última só continuou o assunto.
+2. **Com a escolha, o prompt manda agendar aquele horário** no lugar de oferecer duas opções. Se ele já
+   saiu da agenda, diz isso e oferece as de agora.
+3. **Guarda 5 do `agenda-guard`**: se mesmo assim o turno perguntar de novo, marcar outro horário ou só
+   prometer, refaz uma vez dizendo qual foi; se insistir, o código agenda o escolhido. Pedir um dado que
+   falta para agendar não é ignorar a escolha.
+4. **Combinando horário, oferta não é pergunta repetida.** A guarda do H88 contava cada oferta nova como
+   o mesmo pedido e cortava a terceira: "sexta feira é um bom dia" recebeu só "Sexta funciona sim! Qual
+   fica melhor pra vc?" (25/11). Em 60 dias foram 43 turnos cortados na frota, e em 21 deles o lead
+   estava combinando o horário. Agora, quando a mensagem do lead fala de quando, as perguntas de horário
+   não contam. Pedir nome, e-mail ou estado pela terceira vez continua cortado. **Vale para todos os
+   agentes**; o resto desta entrada só para quem tem "o quanto antes".
+5. **"Oito e meia"** passa a ser lido como 8:30 nas nossas ofertas e na fala do lead. Antes virava 8:00,
+   e a correção de fuso escrevia "8:30 da manhã e meia da manhã".
+
+**Testes:** `scripts/test-h142-escolha.ts` (175) e a seção 7 de `scripts/test-h140-turno-completo.ts`
+(a IA insiste em perguntar e o horário sai marcado assim mesmo; o laboratório lê o mesmo que a
+produção). Frota: prompts e guardas idênticos nos 36 agentes, e a leitura de horários idêntica nas 1.934
+mensagens reais com horário dos últimos 90 dias.
