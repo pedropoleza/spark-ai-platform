@@ -212,7 +212,7 @@ async function main() {
     t(`o horário que oferecemos é aceito: ${nome}`, !!b.inicio?.startsWith("2026-12-17T14:00"), { inicio: b.inicio, dia: doDia(b.prompt), erros: b.erros });
     const [das1, das6] = ["quinta-feira, 17 de dezembro, às 1 da tarde no seu horário (2 PM ET)", "quinta-feira, 17 de dezembro, às 6 da noite no seu horário (7 PM ET)"];
     // H142: ligadas por "ou", a oferta tem ordem; em lista fica o lembrete.
-    const lembra = nome === "lista com marcador" ? `DA SUA ÚLTIMA OFERTA ainda está livre: ${das1}; ${das6}` : `- "a primeira" = ${das1}\n- "a segunda" = ${das6}\nSe ele escolheu um dos dois, agende exatamente esse`;
+    const lembra = nome === "lista com marcador" ? `DA SUA ÚLTIMA OFERTA ainda está livre: ${das1}; ${das6}` : `- "a primeira" = ${das1}, start_time 2026-12-17T14:00:00-05:00\n- "a segunda" = ${das6}, start_time 2026-12-17T19:00:00-05:00\nSe ele escolheu um dos dois, agende exatamente esse`;
     t("e o modelo lê a última oferta, porque as mais próximas já são outras", b.prompt.includes("1) quinta-feira, 17 de dezembro, às 1:30 da tarde no seu horário (2:30 PM ET)") && b.prompt.includes(lembra), b.prompt.match(/(SUA ÚLTIMA MENSAGEM|REUNIÃO O QUANTO ANTES)[\s\S]{0,700}/)?.[0]);
     t("o fuso é gravado ANTES do agendamento", b.fuso >= 0 && b.fuso < b.agendou, passos.map((s) => `${s.m} ${s.p}`));
   }
@@ -332,7 +332,7 @@ async function main() {
   novo({ dito: { state: "Florida" } });
   saiu("2026-12-16T15:00:00-05:00", "Oi, Ana! Conseguiu ver minha mensagem?"); saiu("2026-12-17T11:50:00-05:00", "Consigo amanhã às 10 da manhã ET ou hoje às 6 da noite ET. Qual fica melhor?");
   const deDoisDias = [(await turno("2026-12-17T12:05:00-05:00", "a primeira", {})).prompt, (await noLab("a primeira")).prompt];
-  t("bolhas de dias diferentes: \"amanhã\" conta do dia em que saiu, nos dois", deDoisDias.every((p) => p.includes('- "a primeira" = sexta-feira, 18 de dezembro, às 10 da manhã ET\n- "a segunda" = quinta-feira, 17 de dezembro, às 6 da noite ET')), deDoisDias.map((p) => p.match(/(SUA ÚLTIMA MENSAGEM|DA SUA ÚLTIMA)[\s\S]{0,260}/)?.[0]));
+  t("bolhas de dias diferentes: \"amanhã\" conta do dia em que saiu, nos dois", deDoisDias.every((p) => p.includes('- "a primeira" = sexta-feira, 18 de dezembro, às 10 da manhã ET, start_time 2026-12-18T10:00:00-05:00\n- "a segunda" = quinta-feira, 17 de dezembro, às 6 da noite ET, start_time 2026-12-17T18:00:00-05:00')), deDoisDias.map((p) => p.match(/(SUA ÚLTIMA MENSAGEM|DA SUA ÚLTIMA)[\s\S]{0,260}/)?.[0]));
   for (const [nome, mundo, antes, texto, agenda] of casos) {
     novo(mundo); if (antes) saiu(antes[0], ...antes.slice(1));
     const prod = linhas((await turno("2026-12-17T12:10:00-05:00", texto, {}, { livres: agenda })).prompt);

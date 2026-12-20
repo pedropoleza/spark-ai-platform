@@ -535,6 +535,8 @@ export function ordemDaOferta(
 
 interface OpcaoDaOrdem {
   fala: string | null;
+  /** O start_time dela. Sem ele, para o lead da Califórnia "a primeira" virava a primeira da lista. */
+  iso: string | null;
   segundaFeira: boolean;
 }
 
@@ -589,7 +591,7 @@ export function montarQuantoAntes(p: {
 }
 
 function ordemFalada([a, b]: [OpcaoLida, OpcaoLida], fusoLista: string, fusoLead: string | null): NonNullable<QuantoAntes["ordem"]> {
-  const opcao = ({ iso, dia }: OpcaoLida): OpcaoDaOrdem => ({ fala: iso && falarHorario(iso, fusoLista, fusoLead), segundaFeira: diaDaSemana(dia) === 1 });
+  const opcao = ({ iso, dia }: OpcaoLida): OpcaoDaOrdem => ({ fala: iso && falarHorario(iso, fusoLista, fusoLead), iso, segundaFeira: diaDaSemana(dia) === 1 });
   return { opcoes: [opcao(a), opcao(b)], mesmoDia: chave(a.dia, 0, 0) === chave(b.dia, 0, 0) };
 }
 
