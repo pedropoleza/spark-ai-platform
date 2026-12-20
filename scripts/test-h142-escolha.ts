@@ -51,6 +51,9 @@ async function main() {
   for (const fala of naoEscolhe) ok(`fica com o modelo: "${fala}"`, ler(fala, DUAS) === null, ler(fala, DUAS));
   ok("\"a segunda\" com segunda-feira na 1ª posição: ambíguo", ler("a segunda", mesa([SEG11, TER10])) === null);
   ok("\"a segunda\" quando a 2ª opção é a segunda-feira: as duas leituras batem", ler("a segunda", mesa([SEX930, SEG11]))?.iso === SEG11);
+  // Laboratório de 19/12 (sábado), com o código anterior: "A segunda" marcou às 11 da manhã em 6 de 6.
+  ok("\"a segunda\" com as duas na segunda-feira: é a 2ª opção", ler("a segunda", mesa([SEG11, SEG18]))?.iso === SEG18);
+  for (const fala of ["Segunda", "Pode ser na segunda", "Segunda está ótimo"]) ok(`"${fala}" com as duas na segunda-feira: é o dia, o modelo pergunta a hora`, ler(fala, mesa([SEG11, SEG18])) === null);
   ok("\"a segunda opção\" não se confunde com o dia", ler("a segunda opção", mesa([SEG11, TER10]))?.iso === TER10);
   ok("o dia da semana também é conferido no relógio do lead", ler("a segunda", mesa(["2026-12-22T00:30:00-05:00", TER10]), CT) === null);
   for (const fala of ["pode ser", "sim", "Sim!", "ok", "pode marcar", "👍", "fechado", "bora", "esse mesmo", "pode ser sim, obrigada", "Sim, por favor", "ok muito obrigada!"]) {
@@ -150,6 +153,10 @@ async function main() {
     const t = await guarda(r, r);
     ok(`${nome}, e insistiu: agenda o escolhido`, t.marcou === QUI18 && t.msg === "Combinado! Ficou marcado para quinta-feira, 17 de dezembro, às 6 da noite ET." && t.resposta.conversation_status === "booked", { msg: t.msg, marcou: t.marcou });
   }
+  const duasNaSegunda = sabe("A segunda", "Tem segunda, 12/21, às 11 da manhã ET ou segunda, 12/21, às 6 da noite ET. Qual fica melhor para você?");
+  const as11 = resp(["Fechado! Segunda-feira, 12/21, às 11 da manhã ET."], SEG11);
+  const g11 = await guarda(as11, as11, duasNaSegunda);
+  ok("\"a segunda\" lida como o dia e marcada às 11: sai às 6 da noite", g11.diretivas.length === 1 && g11.marcou === SEG18 && g11.msg.includes("às 6 da noite"), { marcou: g11.marcou, msg: g11.msg });
   const semResposta = await guarda(ignora[0][1], null);
   ok("a IA não respondeu ao refazer: agenda o escolhido", semResposta.marcou === QUI18);
   const deixa: Array<[string, AIResponse]> = [

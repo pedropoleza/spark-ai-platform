@@ -298,6 +298,12 @@ async function main() {
   const j3 = await escolheu(pergunta, {});
   t("agente sem a opção ligada: nada muda", j3.agendou === -1 && !j3.prompt.includes("ACABOU DE ESCOLHER") && j3.enviadas.join().includes("Qual dos dois"), { inicio: j3.inicio, enviadas: j3.enviadas });
 
+  // Sábado à noite as duas mais próximas caem na segunda-feira, e "a segunda" era lida como o dia: marcava às 11.
+  novo({ dito: { state: "Florida" } });
+  saiu("2026-12-19T19:40:00-05:00", "Tem segunda, 12/21, às 11 da manhã ET ou segunda, 12/21, às 6 da noite ET. Qual fica melhor para você?");
+  const j4 = await turno("2026-12-19T19:44:00-05:00", "A segunda", marca("2026-12-21T11:00:00-05:00"), { livres: dia("2026-12-21", ["11:00", "18:00", "19:00"]) });
+  t("\"a segunda\" com as duas na segunda-feira: marca às 6 da noite", !!j4.inicio?.startsWith("2026-12-21T18:00") && j4.enviadas.join().includes("às 6 da noite"), { inicio: j4.inicio, enviadas: j4.enviadas });
+
   // Conversa real de 25/11 (outra conta, sem a opção): a oferta foi cortada e saiu só "Sexta funciona sim! Qual fica melhor pra vc?".
   const terceira = async (texto: string) => {
     novo({ dito: { state: "Florida" } });
