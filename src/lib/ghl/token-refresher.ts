@@ -20,11 +20,14 @@
  * fresco após refresh (eventual consistency).
  */
 
+import { waitUntil } from "@vercel/functions";
 import { createGHLTokenClient } from "@/lib/supabase/admin";
-import { invalidateCompanyTokenCache } from "./company-token-cache";
+import { lembrarCompanyToken } from "./company-token-cache";
 import {
   ensaiarGravacao,
+  gravarCopia,
   gravarTokenEspelho,
+  lerCopia,
   lerTokenEspelhoOuErro,
   listarCompaniesEspelhadas,
   parMaisNovo,
@@ -40,16 +43,29 @@ export const PRAZOS = {
   pausaMs: 1_500,
   /** Ler e ensaiar, ANTES da troca: aqui desistir não custa nada, a chave atual vale até 24 h. */
   antesMs: 15_000,
+  /** Par emitido há menos que isto: outra instância acabou de renovar, usa-se o dela. */
+  recenteMs: 60_000,
   /** Sem resposta da troca neste tempo, sai outra tentativa (a anterior continua valendo). */
   trocaMs: 10_000,
+  /** Na agendada, até quando a troca insiste com a conexão caindo (o CRM repete o par por 30 s). */
+  quedaMs: 25_000,
+  /** Na agendada, feitas as tentativas, quanto ainda se espera por uma que ficou calada. */
+  caladoMs: 60_000,
   /** Gravar, DEPOIS da troca: aqui desistir perde a autorização do app. */
   depoisMs: 60_000,
-  /** Com o par salvo no banco principal, quanto ainda se espera pela cópia. */
-  folgaDaCopiaMs: 5_000,
+  /** Com o par salvo num banco, quanto ainda se espera pelo outro. */
+  folgaMs: 5_000,
 };
 
 const espera = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+const nunca = () => new Promise<never>(() => {});
 const textoDoErro = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 200);
+const autorizacaoRecusada = (e: unknown) => /invalid_grant|refresh token is invalid/i.test(textoDoErro(e));
+/** 4xx, menos o limite de pedidos, é decisão do CRM: insistir não muda. Queda de rede e 5xx passam. */
+const ehDecisaoDoCrm = (e: unknown) => {
+  const status = (e as { status?: number }).status ?? 0;
+  return status >= 400 && status < 500 && status !== 429;
+};
 
 /** Repete `fn` até dar certo ou o prazo acabar; aí lança o último erro. */
 async function insistir<T>(fn: (sinal: AbortSignal) => Promise<T>, prazoMs: number): Promise<T> {
@@ -125,7 +141,7 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
 
   if (!r.ok) {
     const text = await r.text();
-    throw new Error(`refresh failed: ${r.status} — ${text.slice(0, 300)}`);
+    throw Object.assign(new Error(`refresh failed: ${r.status}: ${text.slice(0, 300)}`), { status: r.status });
   }
 
   return (await r.json()) as GHLTokenResponse;
@@ -136,43 +152,40 @@ async function refreshOneToken(refreshToken: string): Promise<GHLTokenResponse> 
  * já usado com O MESMO par (medido em 19/12/2026: igual aos 9 s, aceito aos 28, recusado aos 35),
  * então repetir é seguro, e é o que salva a autorização quando a conexão cai depois da troca.
  * Repete também a recusa: duas trocas no mesmo instante fazem uma delas ouvir invalid_grant à toa.
+ *
+ * Nenhuma tentativa é abandonada, e a primeira que trouxer o par encerra a espera na hora: até ser
+ * gravado ele só existe aqui. `atendendo` = tem cliente esperando a resposta.
  */
-async function trocar(refreshToken: string): Promise<GHLTokenResponse> {
-  const tentativas: Promise<GHLTokenResponse>[] = [];
-  for (let i = 0; i < 3; i++) {
-    const esta = refreshOneToken(refreshToken);
-    tentativas.push(esta);
-    const veio = await Promise.race([
-      esta.then(() => true, () => espera(PRAZOS.pausaMs)),
-      espera(PRAZOS.trocaMs),
-    ]);
-    if (veio) break;
+async function trocar(refreshToken: string, atendendo: boolean): Promise<GHLTokenResponse> {
+  const fim = Date.now() + (atendendo ? 0 : PRAZOS.quedaMs);
+  const motivos = new Set<string>();
+  const falhas: Promise<void>[] = [];
+  let decididas = 0;
+  let entregar!: (par: GHLTokenResponse) => void;
+  const chegou = new Promise<GHLTokenResponse>((r) => (entregar = r));
+
+  for (;;) {
+    const falhou = refreshOneToken(refreshToken).then(
+      (par) => (entregar(par), nunca()),
+      (e) => {
+        motivos.add(textoDoErro(e));
+        if (ehDecisaoDoCrm(e)) decididas++;
+      },
+    );
+    falhas.push(falhou);
+    const par = await Promise.race([chegou, falhou, espera(PRAZOS.trocaMs)]);
+    if (par) return par;
+    if (falhas.length >= 3 && (decididas >= 3 || Date.now() >= fim)) break;
+    const naPausa = await Promise.race([chegou, espera(PRAZOS.pausaMs)]);
+    if (naPausa) return naPausa;
   }
-  // Nenhuma é abandonada: vale a primeira que responder com o par, mesmo a que demorou.
-  return Promise.any(tentativas).catch((e: AggregateError) => {
-    throw new Error([...new Set(e.errors.map(textoDoErro))].join(" | "));
-  });
-}
-
-/** Lê o par da "Token Refresher", a cópia no projeto GHL Token. */
-async function lerCopia(companyId: string, sinal: AbortSignal): Promise<TokenEmpresa | null> {
-  const { data, error } = await createGHLTokenClient()
-    .from("Token Refresher")
-    .select("*")
-    .eq("companyId", companyId)
-    .abortSignal(sinal)
-    .maybeSingle();
-  if (error) throw new Error(`leitura da cópia falhou: ${error.message}`);
-  return (data as TokenEmpresa | null) ?? null;
-}
-
-/** Grava o par na "Token Refresher": o OS e o sync do Five Rings leem de lá. */
-async function gravarCopia(companyId: string, par: TokenEmpresa, sinal: AbortSignal): Promise<void> {
-  const { error } = await createGHLTokenClient()
-    .from("Token Refresher")
-    .upsert({ companyId, ...par }, { onConflict: "companyId" })
-    .abortSignal(sinal);
-  if (error) throw new Error(`gravação da cópia falhou: ${error.message}`);
+  const atrasado = await Promise.race([
+    chegou,
+    Promise.all(falhas).then(() => undefined),
+    espera(atendendo ? PRAZOS.trocaMs : PRAZOS.caladoMs).then(() => void motivos.add("o CRM não respondeu")),
+  ]);
+  if (atrasado) return atrasado;
+  throw new Error([...motivos].join(" | "));
 }
 
 /**
@@ -180,9 +193,10 @@ async function gravarCopia(companyId: string, par: TokenEmpresa, sinal: AbortSig
  * o novo só existe nesta variável: por isso insiste nos dois bancos ao mesmo tempo, e um que
  * confirme já salva a autorização (a próxima renovação parte do mais novo dos dois).
  *
- * Usada pela renovação agendada, pela de emergência e pela autorização nova (exchangeAuthCode).
+ * Usada pela renovação agendada, pela de emergência e pela autorização nova (exchangeAuthCode). Na
+ * de emergência (`atendendo`) basta um banco confirmar: o outro continua sendo tentado por trás.
  */
-async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<void> {
+async function guardarPar(companyId: string, tokens: GHLTokenResponse, atendendo = false): Promise<TokenEmpresa> {
   const par: TokenEmpresa = {
     access_token: tokens.access_token,
     refresh_token: tokens.refresh_token,
@@ -195,6 +209,8 @@ async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<
     isBulkInstallation: tokens.isBulkInstallation ? String(tokens.isBulkInstallation) : null,
     updated_at: new Date().toISOString(),
   };
+  lembrarCompanyToken(companyId, par);
+
   const noEspelho = insistir(
     (sinal) =>
       gravarTokenEspelho(companyId, par, { sinal }).catch((e: { code?: string }) => {
@@ -207,17 +223,22 @@ async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<
     () => null,
     textoDoErro,
   );
+  // A resposta ao cliente pode sair antes: a Vercel só congela a função depois das duas gravações.
+  waitUntil(Promise.all([noEspelho, naCopia]));
 
-  const erroEspelho = await noEspelho;
-  const erroCopia = await (erroEspelho
-    ? naCopia
-    : Promise.race([naCopia, espera(PRAZOS.folgaDaCopiaMs).then(() => "sem resposta a tempo")]));
-  invalidateCompanyTokenCache(companyId);
+  const salvou = (banco: Promise<string | null>) => banco.then((erro) => erro === null || nunca());
+  const umSalvou = Promise.race([salvou(noEspelho), salvou(naCopia)]);
+  const ateAFolga = (desde: Promise<unknown>) =>
+    desde.then(() => espera(PRAZOS.folgaMs)).then(() => "sem resposta a tempo");
+  const [erroEspelho, erroCopia] = await Promise.all([
+    atendendo ? Promise.race([noEspelho, ateAFolga(umSalvou)]) : noEspelho,
+    Promise.race([naCopia, ateAFolga(atendendo ? umSalvou : salvou(noEspelho))]),
+  ]);
 
   if (erroEspelho && erroCopia) {
     throw new Error(
-      `PAR NOVO PERDIDO, a próxima renovação dará invalid_grant e o app precisa ser autorizado de novo. ` +
-        `Principal: ${erroEspelho}. Cópia: ${erroCopia}`,
+      `PAR NOVO PERDIDO: nenhum dos dois bancos confirmou a gravação. Se ele não entrou em nenhum, a próxima ` +
+        `renovação dará invalid_grant e o app precisa ser autorizado de novo. Principal: ${erroEspelho}. Cópia: ${erroCopia}`,
     );
   }
   if (erroEspelho) {
@@ -226,7 +247,7 @@ async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<
       feature: "ghl-auth",
       severity: "high",
       description:
-        "O banco principal recusou o par novo até o fim do prazo e ele ficou só na Token Refresher. " +
+        "O banco principal não confirmou o par novo no prazo e ele ficou só na Token Refresher. " +
         "A próxima renovação parte do mais novo dos dois e acerta sozinha.",
       error: new Error(erroEspelho),
       metadata: { companyId },
@@ -234,6 +255,7 @@ async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<
   } else if (erroCopia) {
     console.warn(`[token-refresher] principal OK, cópia recusou (company=${companyId}): ${erroCopia}`);
   }
+  return par;
 }
 
 /**
@@ -243,22 +265,31 @@ async function guardarPar(companyId: string, tokens: GHLTokenResponse): Promise<
  * no mesmo segundo, o banco principal recusou a conexão: a gravação era tentada uma vez só, a cópia
  * vinha depois dela, e a autorização do app se perdeu.
  *
- *   1. Lê os dois bancos e parte do par mais novo.
+ *   1. Lê os dois bancos e parte do par mais novo. Se outra instância acabou de renovar, é o dela.
  *   2. Ensaia a gravação. Não gravou? Não troca: a chave atual continua valendo.
- *   3. Troca, repetindo se a resposta não vier.
+ *   3. Troca, repetindo se a resposta não vier. Recusado, relê: o par vivo pode estar só no outro
+ *      banco (`iat` tem resolução de segundo, e no empate o mais novo não se distingue).
  *   4. Guarda nos dois, insistindo.
  */
-async function renovarSemPerder(companyId: string): Promise<GHLTokenResponse> {
+async function renovarSemPerder(companyId: string, atendendo = false): Promise<TokenEmpresa> {
+  const recusados = new Set<string>();
+  let recusa: unknown = null;
   for (let volta = 1; ; volta++) {
     const [espelho, copia] = await Promise.all([
       insistir((sinal) => lerTokenEspelhoOuErro(companyId, sinal), PRAZOS.antesMs).catch((e) => {
         throw new Error(`renovação adiada, o banco principal não respondeu: ${textoDoErro(e)}`);
       }),
-      // A cópia fora não impede: com o principal de pé, é dele que se parte.
-      lerCopia(companyId, AbortSignal.timeout(PRAZOS.tentativaMs)).catch(() => null),
+      // A cópia fora não impede: com o principal de pé, é dele que se parte. Só depois de uma recusa
+      // ela pode ser a única com o par vivo, e aí vale insistir.
+      insistir((sinal) => lerCopia(companyId, sinal), recusa ? PRAZOS.antesMs : 0).catch(() => null),
     ]);
-    const par = parMaisNovo(espelho, copia);
-    if (!par?.refresh_token) throw new Error(`Sem refresh_token pra companyId=${companyId}`);
+    const aindaVale = (p: TokenEmpresa | null) => (p && recusados.has(p.refresh_token) ? null : p);
+    const par = parMaisNovo(aindaVale(espelho), aindaVale(copia));
+    if (!par?.refresh_token) throw recusa ?? new Error(`Sem refresh_token pra companyId=${companyId}`);
+    if (par.updated_at && Math.abs(Date.now() - Date.parse(par.updated_at)) < PRAZOS.recenteMs) {
+      lembrarCompanyToken(companyId, par);
+      return par;
+    }
 
     if (espelho?.updated_at) {
       const carimbo = espelho.updated_at;
@@ -269,9 +300,16 @@ async function renovarSemPerder(companyId: string): Promise<GHLTokenResponse> {
       if (!intacta && volta < 3) continue;
     }
 
-    const tokens = await trocar(par.refresh_token);
-    await guardarPar(companyId, tokens);
-    return tokens;
+    let tokens: GHLTokenResponse;
+    try {
+      tokens = await trocar(par.refresh_token, atendendo);
+    } catch (e) {
+      if (!autorizacaoRecusada(e)) throw e;
+      recusados.add(par.refresh_token);
+      recusa = e;
+      continue;
+    }
+    return guardarPar(companyId, tokens, atendendo);
   }
 }
 
@@ -304,38 +342,36 @@ async function renovarSemPerder(companyId: string): Promise<GHLTokenResponse> {
 // + cooldown pós-falha: se acabou de FALHAR, não martela o GHL de novo por
 // COOLDOWN_MS — se o refresh_token estiver genuinamente revogado (precisa
 // re-auth), evita repetir o storm de 401.
-const inFlightRefresh = new Map<string, Promise<GHLTokenResponse>>();
-const ultimaFalha = new Map<string, { em: number; pausaMs: number }>();
+const inFlightRefresh = new Map<string, Promise<TokenEmpresa>>();
+const ultimaFalha = new Map<string, { em: number; perdida: boolean }>();
 const REFRESH_FAIL_COOLDOWN_MS = 10_000;
 /** Autorização perdida não volta por insistência: só com o app autorizado de novo (H143). */
 const COOLDOWN_AUTORIZACAO_PERDIDA_MS = 5 * 60_000;
 
 export async function refreshCompanyToken(
   companyId: string,
-): Promise<GHLTokenResponse> {
+): Promise<TokenEmpresa> {
   const inFlight = inFlightRefresh.get(companyId);
   if (inFlight) return inFlight; // junta na chamada em voo — não dispara outra
 
   const falha = ultimaFalha.get(companyId);
-  if (falha && Date.now() - falha.em < falha.pausaMs) {
+  const pausaMs = falha?.perdida ? COOLDOWN_AUTORIZACAO_PERDIDA_MS : REFRESH_FAIL_COOLDOWN_MS;
+  if (falha && Date.now() - falha.em < pausaMs) {
     throw new Error(
-      `refresh em cooldown pra companyId=${companyId} (falhou há menos de ${falha.pausaMs}ms: ` +
-        `provável refresh_token revogado: precisa RE-AUTORIZAR o app, não adianta retry)`,
+      `refresh em cooldown pra companyId=${companyId} (falhou há menos de ${pausaMs / 1000} s: ` +
+        `${falha.perdida ? "refresh_token revogado, precisa RE-AUTORIZAR o app, não adianta retry" : "tenta de novo sozinho"})`,
     );
   }
 
-  const p = renovarSemPerder(companyId);
+  const p = renovarSemPerder(companyId, true);
+  waitUntil(p.catch(() => {}));
   inFlightRefresh.set(companyId, p);
   try {
     const tokens = await p;
     ultimaFalha.delete(companyId);
     return tokens;
   } catch (e) {
-    const perdida = /invalid_grant|refresh token is invalid/i.test(textoDoErro(e));
-    ultimaFalha.set(companyId, {
-      em: Date.now(),
-      pausaMs: perdida ? COOLDOWN_AUTORIZACAO_PERDIDA_MS : REFRESH_FAIL_COOLDOWN_MS,
-    });
+    ultimaFalha.set(companyId, { em: Date.now(), perdida: autorizacaoRecusada(e) });
     throw e;
   } finally {
     inFlightRefresh.delete(companyId);

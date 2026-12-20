@@ -1698,14 +1698,21 @@ o registro de execuções do pg_cron desde abril, nunca limpo.
 **A regra nova** (`renovarSemPerder`, em `token-refresher.ts`), para a renovação agendada e para a de
 emergência:
 1. Lê os dois bancos e parte do par **mais novo** (pelo `iat`). Se só a cópia gravou da última vez, é
-   dela que se parte.
+   dela que se parte. Par com menos de 1 min é de outra instância que acabou de renovar: usa o dela.
 2. **Ensaia a gravação** no banco principal: regrava o carimbo da linha com o próprio valor. Não leu
    ou não gravou em 15 s? **Não troca.** A chave atual vale até 24 h e há cinco renovações por dia.
-3. **Troca, repetindo se a resposta não vier.** Até três tentativas: a seguinte sai quando a anterior
-   falha ou passa de 10 s calada, nenhuma é abandonada, e vale a primeira que trouxer o par.
-4. Grava nos dois **ao mesmo tempo**, insistindo por até 60 s, 8 s por tentativa (banco travado não
-   devolve nem erro). Um que confirme já salva. Com o principal salvo, a cópia tem 5 s: não segura
-   quem está sendo atendido.
+3. **Troca, repetindo se a resposta não vier.** A tentativa seguinte sai quando a anterior falha ou
+   passa de 10 s calada, nenhuma é abandonada, e a primeira que trouxer o par encerra a espera na
+   hora. Com cliente esperando são três; a agendada insiste por 25 s enquanto a conexão cair.
+4. **Recusado, relê os dois bancos e tenta o outro par** antes de dar a autorização por perdida. O
+   `iat` tem resolução de segundo: duas renovações no mesmo segundo empatam, e o "mais novo" pode ser
+   o que já morreu.
+5. Grava nos dois **ao mesmo tempo**, insistindo por até 60 s, 8 s por tentativa (banco travado não
+   devolve nem erro). Um que confirme já salva. Na de emergência o cliente é liberado 5 s depois
+   disso, com a chave nova já na memória, e o outro banco continua sendo tentado por trás.
+
+Com a chave do principal vencida, `getCompanyToken` olha a cópia: é lá que está a nova quando o
+principal recusou a gravação.
 
 Se os dois recusarem até o fim, o erro diz `PAR NOVO PERDIDO ... invalid_grant`, que é a palavra que
 o vigia do OS traduz para "a autorização do app se perdeu". A autorização nova (`exchangeAuthCode`)
@@ -1723,10 +1730,17 @@ nunca cancelou o par novo.
 emergência espera 5 min naquela instância (era 10 s). Perto do vencimento cada pedido de chave de
 conta disparava uma tentativa.
 
-**Limite conhecido.** Se a função morrer entre a resposta do CRM e a gravação, o par se perde. Na
-rotina agendada o limite subiu de 60 para 120 s, acima do pior caso somado.
+**Limites conhecidos.** Se a função morrer entre a resposta do CRM e a gravação, o par se perde: a rota
+agendada foi de 60 para 300 s, acima da soma dos prazos, e a de emergência avisa a Vercel com
+`waitUntil`. Se os dois bancos gravarem mas demorarem mais de 8 s para responder, o alarme diz que o par
+se perdeu quando não se perdeu: a renovação seguinte acerta sozinha.
 
-**Conferido:** o teste `scripts/test-h143-renovacao.ts` (50 verificações, um mundo falso com uso único
-de verdade) reproduz no código anterior o erro de 19/12 palavra por palavra; 30 proteções desligadas
-uma a uma são percebidas; o ensaio foi provado no banco real com a linha de teste do
-`test-espelho-token.ts`.
+**Conferido.** `scripts/test-h143-renovacao.ts` (83 verificações, num mundo falso com uso único de
+verdade) reproduz no código anterior o erro de 19/12 palavra por palavra, e 55 proteções desligadas
+uma a uma são percebidas. O ensaio foi provado no banco real, com a linha de teste do
+`test-espelho-token.ts`. Revisão independente com simulação em relógio virtual, seis defeitos achados
+antes de publicar e todos consertados. Nas tempestades dela (bancos recusando, travando e respondendo
+tarde, seis instâncias ao mesmo tempo), o código anterior perdia a chave em 2.551 de 6.000 rodadas; este,
+em nenhuma de 2.800. Nas manadas (duas a dez instâncias em até 3 s, com os bancos saudáveis, lentos ou
+recusando 5% dos pedidos), o anterior perdia 428 de 6.000 com as recusas; este, nenhuma de 9.000, e
+sempre com uma troca só.

@@ -18,8 +18,9 @@ import { reportError } from "@/lib/admin-signals/report-error";
 import { isAuthorizedCron } from "@/lib/utils/cron-auth";
 
 export const dynamic = "force-dynamic";
-// H143: depois da troca a gravação insiste por até 60 s nos dois bancos; morrer antes perde a chave.
-export const maxDuration = 120;
+// H143: tem que caber a soma dos prazos da renovação (PRAZOS). Morrer entre a troca e a gravação
+// perde a autorização do app.
+export const maxDuration = 300;
 
 export async function GET(req: Request) {
   if (!isAuthorizedCron(req)) {

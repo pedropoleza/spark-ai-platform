@@ -22,7 +22,7 @@
  * A "Token Refresher" original continua sendo escrita (best-effort) porque há
  * outros consumidores lendo dela.
  */
-import { createAdminClient } from "@/lib/supabase/admin";
+import { createAdminClient, createGHLTokenClient } from "@/lib/supabase/admin";
 
 export interface TokenEmpresa {
   access_token: string;
@@ -188,6 +188,27 @@ export async function ensaiarGravacao(
     .abortSignal(sinal);
   if (error) throw new Error(`ensaio de gravação falhou: ${error.message}`);
   return (data ?? []).length > 0;
+}
+
+/** Lê o par da "Token Refresher", a cópia no projeto GHL Token. Lança se ela não respondeu. */
+export async function lerCopia(companyId: string, sinal: AbortSignal): Promise<TokenEmpresa | null> {
+  const { data, error } = await createGHLTokenClient()
+    .from("Token Refresher")
+    .select("*")
+    .eq("companyId", companyId)
+    .abortSignal(sinal)
+    .maybeSingle();
+  if (error) throw new Error(`leitura da cópia falhou: ${error.message}`);
+  return (data as TokenEmpresa | null) ?? null;
+}
+
+/** Grava o par na "Token Refresher": o OS e o sync do Five Rings leem de lá. */
+export async function gravarCopia(companyId: string, par: TokenEmpresa, sinal: AbortSignal): Promise<void> {
+  const { error } = await createGHLTokenClient()
+    .from("Token Refresher")
+    .upsert({ companyId, ...par }, { onConflict: "companyId" })
+    .abortSignal(sinal);
+  if (error) throw new Error(`gravação da cópia falhou: ${error.message}`);
 }
 
 /** Lista os companyIds espelhados (usado pelo cron de renovação). */

@@ -48,15 +48,22 @@ export function lerCompanyTokenCache(
   return hit.meta;
 }
 
-export function gravarCompanyTokenCache(companyId: string, meta: CompanyTokenRow): void {
+/** Guarda o par na memória da instância e devolve no formato de quem pede a chave. */
+export function lembrarCompanyToken(
+  companyId: string,
+  par: { access_token: string; expires_in?: number | null; updated_at?: string | null },
+): CompanyTokenRow {
+  const meta: CompanyTokenRow = {
+    access_token: par.access_token,
+    companyId,
+    expires_in: par.expires_in ?? null,
+    updated_at: par.updated_at ?? null,
+  };
   cache.set(companyId, { meta, cachedAt: Date.now() });
+  return meta;
 }
 
-/**
- * Invalida o cache. Chamado depois de todo refresh/upsert — senão o
- * `getCompanyMeta` logo após o self-heal releria o token que acabou de ser
- * substituído.
- */
+/** Esquece o que está na memória (a renovação já grava o par novo por cima). */
 export function invalidateCompanyTokenCache(companyId?: string): void {
   if (companyId) cache.delete(companyId);
   else cache.clear();

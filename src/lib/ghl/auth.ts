@@ -1,10 +1,6 @@
 import { createGHLTokenClient } from "@/lib/supabase/admin";
-import { lerTokenEspelho, gravarTokenEspelho } from "./company-token-store";
-import {
-  lerCompanyTokenCache,
-  gravarCompanyTokenCache,
-  type CompanyTokenRow,
-} from "./company-token-cache";
+import { gravarTokenEspelho, lerCopia, lerTokenEspelho } from "./company-token-store";
+import { lembrarCompanyToken, lerCompanyTokenCache, type CompanyTokenRow } from "./company-token-cache";
 import { GHL_API_BASE, GHL_API_VERSION } from "@/lib/utils/constants";
 import type { GHLTokenResponse } from "@/types/ghl";
 import { LIMITE_DA_LEITURA_MS } from "./crm-fora";
@@ -53,14 +49,11 @@ export async function getCompanyToken(companyId: string): Promise<CompanyTokenRo
   // toda chamada ao CRM. Ver ghl/company-token-store.ts.
   const espelho = await lerTokenEspelho(companyId).catch(() => null);
   if (espelho?.access_token) {
-    const meta: CompanyTokenRow = {
-      access_token: espelho.access_token,
-      companyId,
-      expires_in: espelho.expires_in ?? null,
-      updated_at: espelho.updated_at ?? null,
-    };
-    gravarCompanyTokenCache(companyId, meta);
-    return meta;
+    // H143: na renovação o principal pode ter recusado a gravação, e aí a chave que vale está na cópia.
+    const venceu = isCompanyTokenNearExpiry(espelho, Date.now(), 0);
+    const copia = venceu ? await lerCopia(companyId, AbortSignal.timeout(3_000)).catch(() => null) : null;
+    const copiaVale = !!copia?.access_token && !isCompanyTokenNearExpiry(copia, Date.now(), 0);
+    return lembrarCompanyToken(companyId, copiaVale ? copia : espelho);
   }
 
   // Fallback: tabela original (ainda é o que outros consumidores leem). Faz
@@ -92,14 +85,7 @@ export async function getCompanyToken(companyId: string): Promise<CompanyTokenRo
     // atrasada, e o refresh_token dela já ter sido consumido. Ver store.
   }, { somenteSeMaisNovo: true }).catch((e) => console.warn(`[GHL] backfill do espelho falhou: ${e?.message}`));
 
-  const meta: CompanyTokenRow = {
-    access_token: data.access_token,
-    companyId: data.companyId,
-    expires_in: data.expires_in ?? null,
-    updated_at: data.updated_at ?? null,
-  };
-  gravarCompanyTokenCache(companyId, meta);
-  return meta;
+  return lembrarCompanyToken(companyId, data);
 }
 
 export interface CompanyTokenMeta {
