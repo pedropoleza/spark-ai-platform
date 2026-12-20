@@ -377,6 +377,38 @@ async function main() {
   cfg = { ...base, ...LIGADO };
   t("sessão já agendada não recebe as 2 opções", !(await noLab("ok, obrigada")).prompt.includes("QUANTO ANTES"));
 
+  console.log("\n8) H146: com a oferta já feita duas vezes, a terceira só chega a quem está combinando o horário");
+  const DE_NOVO = "Tem hoje, 12/17, às 6 da noite ET ou às 7 da noite ET. Qual fica melhor?", OUTRA = "Tem amanhã, 12/18, às 2 da tarde ET ou às 7 da noite ET. Qual fica melhor?";
+  // O modelo escreve a data por extenso; quem passa para mês/dia é o sistema, na saída.
+  const daIA = (b: string) => b.replace("hoje, 12/17", "quinta-feira, 17 de dezembro").replace("amanhã, 12/18", "sexta-feira, 18 de dezembro");
+  const ESTADO = "Em qual estado você mora?";
+  const duasVezes = () => {
+    novo({ dito: { state: "Florida" } }); saiu("2026-12-17T14:00:00-05:00", ESTADO, DE_NOVO);
+    entra("inbound", "tenho 2 filhos", RealDate.parse("2026-12-17T14:05:00-05:00"));
+    mensagensDoLab.push({ session_id: "s1", role: "user", content: "tenho 2 filhos", metadata: null, created_at: "2026-12-17T19:05:00.000Z" });
+    saiu("2026-12-17T14:06:00-05:00", `Proteger os dois é motivo de sobra. ${ESTADO}`, DE_NOVO);
+  };
+  const citou = (texto: string) => `↩️ Reply menssage: ${DE_NOVO}\n➡️ Message: ${texto}`;
+  const CUSTO = ["Não tem custo nenhum.", DE_NOVO], COM_ESTADO = [`Sem problema! ${ESTADO}`, OUTRA];
+  const turnos: Array<[string, string, string[][], number, string]> = [
+    ["\"hoje não consigo\": lê a oferta nova", "hoje não consigo", [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`],
+    ["\"às 8\": lê que esse não tem e o que tem", "às 8", [["Às 8 não tenho.", OUTRA]], 1, `Às 8 não tenho.|${OUTRA}`],
+    ["citou a oferta e combinou", citou("hoje não consigo"), [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`],
+    ["combinando, o estado pela 3ª vez ainda faz refazer, e a versão sem ele passa com a oferta", "hoje não consigo", [COM_ESTADO, ["Tranquilo!", OUTRA]], 2, `Tranquilo!|${OUTRA}`],
+    ["insistiu no estado: sai só a pergunta do estado", "hoje não consigo", [COM_ESTADO], 2, `Sem problema!|${OUTRA}`],
+    ["perguntou o custo: refaz, e a terceira oferta sai com o fecho dela", "tem algum custo?", [CUSTO], 2, "Não tem custo nenhum."],
+    ["o horário citado na resposta é nosso, não dele", citou("tem algum custo?"), [CUSTO], 2, "Não tem custo nenhum."],
+  ];
+  for (const [nome, texto, falas, chamadas, saida] of turnos) {
+    const ia = falas.map((f) => ({ message: f.map(daIA) }));
+    duasVezes();
+    const l1 = await turno("2026-12-17T14:10:00-05:00", texto, ia);
+    t(nome, l1.chamadas === chamadas && l1.enviadas.join("|") === saida, { chamadas: l1.chamadas, enviadas: l1.enviadas, erros: l1.erros });
+    duasVezes();
+    const l2 = (await noLab(texto, undefined, ia)).r;
+    t("  e no laboratório igual", aoModelo.length === chamadas && l2.response?.message?.join("|") === saida, { chamadas: aoModelo.length, r: l2 });
+  }
+
   console.log(`\n${ok} ok · ${fail} falhas`);
   process.exit(fail > 0 ? 1 : 0);
 }
