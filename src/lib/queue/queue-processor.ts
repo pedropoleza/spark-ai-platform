@@ -3270,34 +3270,28 @@ async function processGroup(
           retryBolhas.length > 0 &&
           !falaSobreOLead(retryBolhas.join("\n")) &&
           !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, combinando).repeated;
+        // strip vazio (a resposta ERA só a re-pergunta) mantém o original: 3ª pergunta ainda é melhor que
+        // turno mudo. H146: o registro guarda o rascunho e o que foi feito com ele, inclusive nada.
+        let desfecho = "turn_repeat_kept";
         if (retryOk && retryRepeat.success && retryRepeat.response) {
           aiResult = retryRepeat;
-          await supabase.from("execution_log").insert({
-            agent_id: agent.id,
-            location_id: group.locationId,
-            contact_id: group.contactId,
-            conversation_id: group.conversationId,
-            action_type: "turn_repeat_regenerated",
-            action_payload: { matched: (veredito.matched || "").slice(0, 160), occurrences: veredito.occurrences, mesma_oferta: !!veredito.mesmaOferta, rascunho: candTexto.slice(0, 400) },
-            success: true,
-          });
+          desfecho = "turn_repeat_regenerated";
         } else {
           const strip = stripRepeatedAsks(bolhasCand, assistantPrior, combinando);
           if (strip.stripped && strip.messages.length > 0) {
             aiResult.response.message = strip.messages;
-            await supabase.from("execution_log").insert({
-              agent_id: agent.id,
-              location_id: group.locationId,
-              contact_id: group.contactId,
-              conversation_id: group.conversationId,
-              action_type: "turn_repeat_stripped",
-              action_payload: { matched: (veredito.matched || "").slice(0, 160), kept: strip.messages.length, rascunho: candTexto.slice(0, 400) },
-              success: true,
-            });
+            desfecho = "turn_repeat_stripped";
           }
-          // strip vazio (a resposta ERA só a re-pergunta): mantém o original —
-          // 3ª pergunta ainda é melhor que turno mudo; fica auditado no warn.
         }
+        await supabase.from("execution_log").insert({
+          agent_id: agent.id,
+          location_id: group.locationId,
+          contact_id: group.contactId,
+          conversation_id: group.conversationId,
+          action_type: desfecho,
+          action_payload: { matched: (veredito.matched || "").slice(0, 160), occurrences: veredito.occurrences, mesma_oferta: !!veredito.mesmaOferta, rascunho: candTexto.slice(0, 400) },
+          success: true,
+        });
       }
     }
   }

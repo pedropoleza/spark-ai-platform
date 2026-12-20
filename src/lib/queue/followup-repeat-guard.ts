@@ -20,7 +20,7 @@
  */
 
 import { normalizarFala } from "@/lib/queue/escolha-de-horario";
-import { lerDias, lerHoras, type MencaoDia } from "@/lib/queue/slot-offer-guard";
+import { lerDias, lerHoras, type MencaoDia, type MencaoHora } from "@/lib/queue/slot-offer-guard";
 
 const STOPWORDS = new Set(
   (
@@ -261,7 +261,7 @@ export function toqueOfereceHorario(texto: string): string | null {
 export interface TurnRepeatVerdict extends RepeatVerdict {
   /** Em quantos turnos ANTERIORES distintos o mesmo pedido já apareceu. */
   occurrences?: number;
-  /** H146: o lead respondeu à oferta, e a IA ia oferecer os mesmos horários outra vez. */
+  /** H146: o lead está combinando, e a IA ia falar de horário sem trazer nenhum novo. */
   mesmaOferta?: boolean;
 }
 
@@ -279,13 +279,13 @@ interface TurnRepeatOpts {
 // resposta ao "Só depois das 6 pm" saía como "Qual funciona melhor pra você?", sem horário nenhum, e
 // quem respondia "12:00 pm, sim" lia "Sem problema! Qual fica melhor pra vocês?".
 //
-// Com o lead combinando, repetir é oferecer os MESMOS horários: refaz 1 vez, como sempre, porque ele
-// já escolheu ou já recusou aqueles. Oferta nova é avanço. E a oferta não sai do texto: "Sem problema!"
-// sozinho deixa o lead sem saída. Até virar laço: se as nossas 5 últimas falas já eram oferta, para.
+// Com o lead combinando, a mensagem que traz dia ou hora que ele ainda não leu é avanço: sai. Sem nada
+// novo vale a conta de sempre, que refaz 1 vez, porque ele já escolheu ou já recusou aqueles. Se a IA
+// insistir, a mensagem sai inteira ("Sem problema!" sozinho deixa o lead sem saída) até ele ter lido os
+// mesmos horários 3 vezes. Isto só libera: nunca barra o que a conta de sempre deixa passar.
 // ----------------------------------------------------------------------------
 
-/** Nas conversas reais, quem estava mesmo combinando chegou a 4 seguidas ("As 8"). */
-const TETO_DE_OFERTAS = 5;
+const LEITURAS_MAX = 3;
 
 const MESES = "janeiro|fevereiro|marco|abril|maio|junho|julho|agosto|setembro|outubro|novembro|dezembro";
 const DIA_OU_HORA =
@@ -303,9 +303,10 @@ const ADIA_OU_RECUSA = new RegExp(
     "\\b(?:pensar|analisar|avaliar)\\b",
     "\\b(?:ver|falar|conversar|combinar|decidir) com (?:o |a )?(?:meu|minha)\\b",
     "\\bte (?:aviso|falo|chamo|ligo|retorno|respondo|procuro|digo|confirmo)\\b|\\b(?:vou|que) retornar\\b",
-    "\\b(?:eu|depois|tarde) (?:vejo|penso|respondo|retorno|olho|falo)\\b",
-    "\\bquando eu (?:puder|quiser|tiver|decidir|conseguir|estiver|marcar|precisar)\\b",
-    "\\bnao quero(?:\\W*$| (?:mais|nada|marcar|agendar|reuniao|conversar|falar|ligacao)\\b)",
+    "\\b(?:eu|depois|tarde) (?:vejo|penso|respondo|retorno|olho|falo|chamo|ligo|aviso|procuro)\\b|\\bgente ve\\b",
+    "\\bquando (?:eu (?:puder|quiser|tiver|decidir|conseguir|estiver|marcar|precisar)|voce tiver)\\b",
+    "\\bdeixa para (?:outr[oa]|depois|mais tarde)\\b|\\bcancel\\w*",
+    "\\bnao quero(?:\\W*$| (?:mais|nada|marcar|agendar|(?:(?:ess|est|um|nenhum)?a )?reuniao|conversar|falar|ligacao)\\b)",
     "\\bnao (?:tenho|estou|me) (?:mais )?interess\\w*|\\bsem (?:interesse|reuniao|ligacao)\\b|\\bdesist\\w*",
     "\\bpar(?:e|em)\\b|\\bparar? de (?:me|mandar|enviar|insistir)\\b|\\bnao (?:me )?mandem?\\b|\\bme mandam? (?:mensagem|mensagens|msg)\\b",
     "\\b(?:segunda|terceira|quarta|quinta|sexta|\\d+[aª]?) vez\\b",
@@ -314,14 +315,12 @@ const ADIA_OU_RECUSA = new RegExp(
 );
 /** Dado que não é dia nem hora: pedido desses segue com 2 vezes no máximo, mesmo citando a reunião. */
 const OUTRO_DADO = /\b(?:nasc\w*|e-?mails?|idade|quantos anos|fuma\w*|remedios?|cidade|cep|endereco)\b/;
-const PALAVRAS_DE_FECHO = new Set(
-  "fica ficam ficaria melhor melhores prefere preferem serve servem funciona funcionam bom boa dois duas desses dessas deles delas algum alguma combina encaixa posso confirmar confirmo confirma marcar marco opcao opcoes certo".split(" "),
-);
+const FECHO = /\b(?:fica (?:melhor|bom)|melhor para|(?<!como )funciona|encaixa|serve|prefere(?! que))\b/;
 
-/** "Qual fica melhor?", "Algum desses serve?": sozinha, sem a oferta, não pergunta nada. */
+/** "Qual fica melhor pra você?", "Algum desses funciona?": sozinha, sem a oferta, não pergunta nada. */
 function ehFechoDeOferta(frase: string): boolean {
-  const tokens = contentTokens(frase);
-  return tokens.length > 0 && tokens.every((t) => PALAVRAS_DE_FECHO.has(t));
+  const t = normalizarFala(frase);
+  return FECHO.test(t) && !DIA_OU_HORA.test(t) && !AGENDA.test(t) && contentTokens(frase).length <= 4;
 }
 
 /** Frase NOSSA que oferece, pergunta ou confirma horário, e nada além disso. */
@@ -331,41 +330,55 @@ function ehDeHorario(frase: string): boolean {
   return DIA_OU_HORA.test(t) || AGENDA.test(t) || ehFechoDeOferta(frase);
 }
 
+/** Cita tempo sem combinar nada: nascimento, duração do áudio, "boa semana", "quanto custa por semana", "agora não posso". */
+const NAO_E_COMBINACAO =
+  /\(mes[^)]*\)|\(\d{1,2}:\d{2}\)|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b|\b(?:boa|por) semana\b|\bbom (?:fim|final) de semana\b|\bpor (?:dia|hora)\b|\b(?:agora|no momento) nao (?:posso|consigo|da)\b|\bnao (?:posso|consigo|da) (?:para )?(?:(?:falar|conversar|atender) )?agora\b/g;
+
 /** O lead está combinando o horário? Ou fala de tempo, ou responde curto ao horário que a gente acabou de oferecer. */
 function leadCombinaHorario(lead: string, ultimaNossa: string): boolean {
-  // Não são combinação: linha de formulário ("Quando gostaria de conversar?: Esta semana"), nascimento, duração do áudio.
-  const t = normalizarFala(lead.replace(/^.*\?:.*$/gm, " "))
-    .replace(/\(mes[^)]*\)|\(\d{1,2}:\d{2}\)|\b\d{1,2}\/\d{1,2}\/\d{2,4}\b/g, " ")
-    .trim();
+  const t = normalizarFala(lead.replace(/^.*\?:.*$/gm, " ")).replace(NAO_E_COMBINACAO, " ").trim();
   if (ADIA_OU_RECUSA.test(t)) return false;
   if (DIA_OU_HORA.test(t) || AGENDA.test(t) || TEMPO_DO_LEAD.test(t)) return true;
   return RESPOSTA_A_OFERTA.test(t) && t.split(/\s+/).length <= 6 && extractAsks(ultimaNossa).some(ehDeHorario);
 }
 
-const DIA_SEM_MES = new RegExp(`\\bdia \\d{1,2}\\b(?!\\/| de (?:${MESES}))`, "g");
-
-/** "segunda, 12/21" e "segunda-feira, 21 de dezembro" são o mesmo dia. Sem data dos dois lados, vale "segunda" ou "amanhã". */
-function mesmoDia(a: MencaoDia, b: MencaoDia): boolean {
-  if (a.data && b.data) return Math.min(a.data.d, a.data.m) === Math.min(b.data.d, b.data.m) && Math.max(a.data.d, a.data.m) === Math.max(b.data.d, b.data.m);
-  return (a.diaSemana !== null && a.diaSemana === b.diaSemana) || (a.relativo !== null && a.relativo === b.relativo);
+interface Dia extends Pick<MencaoDia, "data" | "diaSemana" | "relativo"> {
+  fim: number;
 }
 
-/** A frase oferece os mesmos dias e horas de alguma frase da nossa última fala? */
-function mesmaOferta(frase: string, ultimaNossa: string): boolean {
-  const ler = (f: string) => ({
-    // "amanhã, 12/21" são duas menções do mesmo dia: fica a data
-    dias: lerDias(f).filter((d, i, ds) => d.relativo === null || !ds[i + 1]?.data || ds[i + 1].inicio - d.fim > 3),
-    // "dia 23", sem o mês, não vem em lerDias
-    semMes: (normalizarFala(f).match(DIA_SEM_MES) ?? []).sort().join(),
-    horas: new Set(lerHoras(f).map((h) => `${h.leituras[0]}:${h.min}`)),
-  });
-  const a = ler(frase);
-  if (a.dias.length + a.horas.size === 0) return false;
-  return extractAsks(ultimaNossa).some((outra) => {
-    const b = ler(outra);
-    const cabe = (x: MencaoDia[], y: MencaoDia[]) => x.every((d) => y.some((e) => mesmoDia(d, e)));
-    return a.semMes === b.semMes && cabe(a.dias, b.dias) && cabe(b.dias, a.dias) && a.horas.size === b.horas.size && [...a.horas].every((h) => b.horas.has(h));
-  });
+/** Os dias e as horas citados. "amanhã, 12/21" é um dia só, e a data diz o dia da semana. */
+function horariosDe(texto: string): { dias: Dia[]; horas: MencaoHora[] } {
+  const dias: Dia[] = [];
+  for (const { data, diaSemana, relativo, inicio, fim } of lerDias(texto)) {
+    const antes = dias.at(-1);
+    if (data && antes && !antes.data && inicio - antes.fim <= 2) antes.data = data;
+    else dias.push({ data, diaSemana, relativo, fim });
+  }
+  const hoje = new Date();
+  for (const d of dias) {
+    // "12/09" pode ser mês/dia ou dia/mês: aí o dia da semana não se deduz
+    if (!d.data || Math.max(d.data.d, d.data.m) <= 12) continue;
+    const ano = hoje.getUTCFullYear() + (d.data.m < hoje.getUTCMonth() - 5 ? 1 : 0);
+    d.diaSemana = new Date(Date.UTC(ano, d.data.m - 1, d.data.d)).getUTCDay();
+  }
+  return { dias, horas: lerHoras(texto) };
+}
+
+/** Com certeza são dias diferentes? "segunda" e "amanhã" não dá para saber, então não. */
+function outroDia(a: Dia, b: Dia): boolean {
+  if (a.data && b.data) return Math.min(a.data.d, a.data.m) !== Math.min(b.data.d, b.data.m) || Math.max(a.data.d, a.data.m) !== Math.max(b.data.d, b.data.m);
+  if (a.diaSemana !== null && b.diaSemana !== null) return a.diaSemana !== b.diaSemana;
+  return a.relativo !== null && b.relativo !== null && a.relativo !== b.relativo;
+}
+
+/** O texto traz algum dia ou hora que estas falas não tinham? Na dúvida, não. */
+function trazHorarioNovo(texto: string, falas: string[]): boolean {
+  const novo = horariosDe(texto);
+  const lidos = falas.map(horariosDe);
+  return (
+    novo.dias.some((d) => lidos.every((l) => l.dias.every((e) => outroDia(d, e)))) ||
+    novo.horas.some((h) => lidos.every((l) => l.horas.every((e) => h.min !== e.min || !h.leituras.some((x) => e.leituras.includes(x)))))
+  );
 }
 
 /**
@@ -376,7 +389,9 @@ function mesmaOferta(frase: string, ultimaNossa: string): boolean {
 export function turnRepeatVerdict(
   candidate: string,
   priorAssistantTexts: string[],
-  opts: TurnRepeatOpts & { corte?: boolean } = {},
+  opts: TurnRepeatOpts = {},
+  /** Só o corte usa: a mensagem inteira de onde veio a frase `candidate`. */
+  mensagem?: string,
 ): TurnRepeatVerdict {
   const lookback = opts.lookback ?? 6;
   const maxPrior = opts.maxPriorTurnsWithAsk ?? 2;
@@ -386,27 +401,28 @@ export function turnRepeatVerdict(
 
   const falas = opts.falas?.length ? opts.falas : [...priorAssistantTexts].reverse();
   const combinando = !!opts.lead && leadCombinaHorario(opts.lead, falas[0]);
-  const emLaco = falas.length >= TETO_DE_OFERTAS && falas.slice(0, TETO_DE_OFERTAS).every((f) => extractAsks(f).some(ehDeHorario));
+  const horarioLivre =
+    combinando &&
+    (mensagem === undefined
+      ? trazHorarioNovo(candidate, falas)
+      : falas.filter((f) => extractAsks(f).some(ehDeHorario) && !trazHorarioNovo(mensagem, [f])).length < LEITURAS_MAX);
 
   for (const ask of candAsks) {
     const daAgenda = combinando && ehDeHorario(ask);
-    if (daAgenda && emLaco) return { repeated: true, matched: ask, occurrences: TETO_DE_OFERTAS };
-    const aMesma = daAgenda && !opts.corte && mesmaOferta(ask, falas[0]);
-    if (daAgenda && !aMesma) continue;
+    if (daAgenda && horarioLivre) continue;
     let turnsComEsse = 0;
     let matched: string | undefined;
     let via: "familia" | "similaridade" | undefined;
     for (const turno of prior) {
       const v = isRepeatedAsk(ask, [turno]);
-      // "amanhã às 2 da tarde ou às 5 da tarde" tem poucas palavras para a similaridade pegar
-      if (v.repeated || (aMesma && mesmaOferta(ask, turno))) {
+      if (v.repeated) {
         turnsComEsse++;
-        matched = v.matched ?? ask;
+        matched = v.matched;
         via = v.via;
       }
     }
     if (turnsComEsse >= maxPrior) {
-      return { repeated: true, matched, via, occurrences: turnsComEsse, ...(aMesma && { mesmaOferta: true }) };
+      return { repeated: true, matched, via, occurrences: turnsComEsse, ...(daAgenda && { mesmaOferta: true }) };
     }
   }
   return { repeated: false };
@@ -415,11 +431,11 @@ export function turnRepeatVerdict(
 /**
  * O recado que vai junto no turno refeito. Um só para a produção e o laboratório. O da mesma oferta não
  * diz "o lead" nem "ele": com a pessoa respondendo só "pode ser", a IA devolvia o raciocínio ("O lead
- * disse "pode ser" sem especificar...") em 4 de 20; assim, em nenhuma de 36.
+ * disse "pode ser" sem especificar...") em 4 de 20; assim, em nenhuma de 120.
  */
 export function recadoDeRepeticao(v: TurnRepeatVerdict): string {
   if (v.mesmaOferta)
-    return '[SISTEMA: seu rascunho repetia os mesmos horários da sua última mensagem. Se um deles já foi escolhido, siga com esse. Se foram recusados, ofereça outros da lista. Se ficou em dúvida qual é, pergunte "Qual dos dois?". Se o assunto é outro, responda sem oferecer de novo. Escreva só o que a pessoa vai ler. Mesmo formato JSON.]';
+    return '[SISTEMA: seu rascunho repetia a oferta de horário que você já fez. Se um horário já foi escolhido, siga com ele. Se os oferecidos foram recusados, ofereça outros da lista. Se ficou em dúvida qual é, pergunte "Qual dos dois?". Se o assunto é outro, responda sem oferecer de novo. Escreva só o que a pessoa vai ler. Mesmo formato JSON.]';
   return `[SISTEMA: você JÁ perguntou isso ${v.occurrences} vezes nesta conversa sem resposta: "${(v.matched || "").slice(0, 160)}". PROIBIDO perguntar de novo em qualquer formulação. Responda o que o lead trouxe e SIGA o fluxo sem esse dado (avance pra próxima etapa: ocupação, gancho ou a ponte pro Zoom). Mesmo formato JSON.]`;
 }
 
@@ -435,11 +451,11 @@ export function stripRepeatedAsks(
 ): { messages: string[]; stripped: boolean } {
   const frases = bubbles.map((b) => b.split(/(?<=[.!?\n])\s*/u).filter((s) => s.trim()));
   const todas = frases.flat();
-  const sai = todas.map((s) => turnRepeatVerdict(s, priorAssistantTexts, { ...opts, corte: true }).repeated);
+  const sai = todas.map((s) => turnRepeatVerdict(s, priorAssistantTexts, opts, bubbles.join("\n")).repeated);
   const stripped = sai.includes(true);
   // H146: saiu a oferta, sai a pergunta que fechava ela ("Qual fica melhor?" sozinha não pergunta nada).
   todas.forEach((s, i) => {
-    if (sai[i - 1] && ehDeHorario(todas[i - 1]) && s.includes("?") && ehFechoDeOferta(s)) sai[i] = true;
+    if (sai[i - 1] && ehDeHorario(todas[i - 1]) && s.includes("?") && ehFechoDeOferta(s) && ehDeHorario(s)) sai[i] = true;
   });
   let n = 0;
   const messages = frases.map((fs) => fs.filter(() => !sai[n++]).join(" ").trim()).filter(Boolean);

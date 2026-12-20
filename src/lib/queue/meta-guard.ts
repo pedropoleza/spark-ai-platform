@@ -20,7 +20,7 @@ const PADROES: RegExp[] = [
 
 /**
  * H146: a IA devolveu o raciocínio no lugar da mensagem ("O lead disse "pode ser" sem especificar qual dos
- * dois horários. Preciso perguntar..."). Só acontece quando um recado de sistema vai junto: turno refeito
+ * dois horários. Preciso perguntar..."). Acontece mais quando um recado de sistema vai junto: turno refeito
  * assim não serve, e fica o rascunho.
  */
 export function falaSobreOLead(texto: string): boolean {

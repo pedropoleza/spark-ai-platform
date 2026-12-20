@@ -400,7 +400,7 @@ async function main() {
     saiu("2026-12-17T14:06:00-05:00", `Proteger os dois é motivo de sobra. ${ESTADO}`, DE_NOVO);
   };
   const citou = (texto: string) => `↩️ Reply menssage: ${DE_NOVO}\n➡️ Message: ${texto}`;
-  const maisOfertas = (n: number) => () => { for (let i = 1; i <= n; i++) { disse(`2026-12-17T14:07:${i}0-05:00`, "esse não dá"); saiu(`2026-12-17T14:07:${i}5-05:00`, DE_NOVO); } };
+  const depoisLeu = (...falas: string[]) => () => falas.forEach((f, i) => { disse(`2026-12-17T14:07:${i}0-05:00`, "esse não dá"); saiu(`2026-12-17T14:07:${i}5-05:00`, f); });
   const CUSTO = ["Não tem custo nenhum.", DE_NOVO], COM_ESTADO = [`Sem problema! ${ESTADO}`, OUTRA];
   const turnos: Array<[string, string, string[][], number, string, (() => void)?]> = [
     ["\"hoje não consigo\": lê a oferta nova", "hoje não consigo", [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`],
@@ -413,10 +413,12 @@ async function main() {
     ["recusou os dois e a IA ia oferecer os mesmos: refaz com outros", "nenhum dos dois", [["Entendi.", DE_NOVO], ["Entendi.", OUTRA]], 2, `Entendi.|${OUTRA}`],
     ["insistiu nos mesmos: sai inteira, porque \"Entendi.\" sozinho não leva a nada", "nenhum dos dois", [["Entendi.", DE_NOVO]], 2, `Entendi.|${DE_NOVO}`],
     ["o turno refeito veio falando do lead: fica o rascunho", "nenhum dos dois", [["Entendi.", DE_NOVO], ["O lead disse \"nenhum dos dois\". Preciso perguntar qual horário prefere."]], 2, `Entendi.|${DE_NOVO}`],
+    ["o turno refeito só fez a pergunta de novo, sem a oferta: fica o rascunho", "nenhum dos dois", [["Entendi.", DE_NOVO], ["Entendi.", "Qual fica melhor pra você?"]], 2, `Entendi.|${DE_NOVO}`],
     ["a oferta saiu numa bolha e \"uns 30 minutos\" na outra: \"nenhum dos dois\" responde à oferta", "nenhum dos dois", [["Entendi.", OUTRA]], 1, `Entendi.|${OUTRA}`, () => saiu("2026-12-17T14:06:30-05:00", "É rapidinho, uns 30 minutos.")],
     ["adiou: não lê a oferta de novo", "vou pensar e te falo amanhã", [["Tranquilo!", DE_NOVO]], 2, "Tranquilo!"],
-    ["4 falas seguidas com oferta: quem está combinando ainda lê a próxima", "hoje não consigo", [["Sem problema!", OUTRA]], 1, `Sem problema!|${OUTRA}`, maisOfertas(2)],
-    ["5 seguidas: virou laço, e nem ele lê", "hoje não consigo", [["Sem problema!", OUTRA]], 2, "Sem problema!", maisOfertas(3)],
+    ["já leu os mesmos 3 vezes e a IA insiste: aí sai só \"Entendi.\"", "nenhum dos dois", [["Entendi.", DE_NOVO]], 2, "Entendi.", depoisLeu(DE_NOVO)],
+    ["mas a oferta nova ainda sai", "nenhum dos dois", [["Entendi.", OUTRA]], 1, `Entendi.|${OUTRA}`, depoisLeu(DE_NOVO, DE_NOVO)],
+    ["a oferta antiga de volta não é novidade: refaz com a que ele não leu", "nenhum dos dois", [["Entendi.", DE_NOVO], ["Entendi.", OUTRA.replace("às 2 da tarde", "às 9 da manhã")]], 2, `Entendi.|${OUTRA.replace("às 2 da tarde", "às 9 da manhã")}`, depoisLeu(OUTRA)],
   ];
   for (const [nome, texto, falas, chamadas, saida, depois] of turnos) {
     const ia = falas.map((f) => ({ message: f.map(daIA) }));
@@ -424,6 +426,9 @@ async function main() {
     antes();
     const l1 = await turno("2026-12-17T14:10:00-05:00", texto, ia);
     t(nome, l1.chamadas === chamadas && l1.enviadas.join("|") === saida, { chamadas: l1.chamadas, enviadas: l1.enviadas, erros: l1.erros });
+    const desfecho = chamadas < 2 ? [] : [saida === falas[0].join("|") ? "kept" : falas[1] && saida === falas[1].join("|") ? "regenerated" : "stripped"];
+    const registros = log.filter((x) => String(x.action_type).startsWith("turn_repeat_")) as Array<{ action_type: string; action_payload: Linha }>;
+    t(`  o registro: ${desfecho[0] ?? "nenhum"}`, registros.map((x) => x.action_type).join() === desfecho.map((d) => `turn_repeat_${d}`).join() && registros.every((x) => x.action_payload.rascunho === ia[0].message.join("\n")), registros);
     const refeito = [aoModelo[1] ?? ""];
     antes();
     const l2 = (await noLab(texto, undefined, ia)).r;
@@ -431,7 +436,7 @@ async function main() {
     if (chamadas < 2) continue;
     refeito.push(aoModelo[1]);
     const mesmos = falas[0].includes(DE_NOVO) && texto === "nenhum dos dois";
-    t(`  o recado é o ${mesmos ? "dos mesmos horários" : "de sempre"}, nos dois`, refeito.every((p) => p.includes("repetia os mesmos horários da sua última mensagem") === mesmos && p.includes("PROIBIDO perguntar de novo") === !mesmos));
+    t(`  o recado é o ${mesmos ? "da mesma oferta" : "de sempre"}, nos dois`, refeito.every((p) => p.includes("repetia a oferta de horário") === mesmos && p.includes("PROIBIDO perguntar de novo") === !mesmos));
   }
 
   console.log(`\n${ok} ok · ${fail} falhas`);
