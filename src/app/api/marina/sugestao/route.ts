@@ -89,6 +89,7 @@ se você leu o print certo; use CONFIANCA: baixa quando não tiver certeza de qu
       newMessages: entrada,
       model: cfg.ai_model || "claude-sonnet-4-6",
       images: validas.map((u) => ({ url: "", base64DataUri: u })),
+      leitorInterno: true,
     });
 
     // O processWithAI SEMPRE normaliza pro formato da plataforma (message /

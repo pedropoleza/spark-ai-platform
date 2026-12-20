@@ -2,6 +2,8 @@ import OpenAI from "openai";
 import type { AIResponse, AIProcessingResult } from "@/types/ai";
 import { sanitizeAgentMessage, leadPerguntouIdentidade } from "@/lib/ai/response-sanitizer";
 import { reportError } from "@/lib/admin-signals/report-error";
+import { falaSobreOLead } from "@/lib/queue/meta-guard";
+import { SILENCE_MARKER_RE } from "@/lib/ai/lead-silence";
 
 const OPENAI_VISION_MODELS = ["gpt-4o", "gpt-4o-mini", "gpt-4-turbo", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano"];
 // Fix MED-7 (deep review 2026-05-05): detectar Claude por prefix em vez de
@@ -70,6 +72,10 @@ interface ProcessMessageInput {
    * (llm-client.ts). Só afeta o path Claude (Anthropic); OpenAI cacheia sozinho.
    */
   cacheTtl?: "5m" | "1h";
+  /** H147: este pedido já é a segunda tentativa. Interno. */
+  refeito?: boolean;
+  /** Quem lê é a equipe, e aí falar "o lead" é resposta certa (rascunho da Marina). */
+  leitorInterno?: boolean;
 }
 
 /**
@@ -212,6 +218,23 @@ export async function processWithAI(input: ProcessMessageInput): Promise<AIProce
             error: new Error(errors.join(" | ")),
             metadata: { primary: input.model, savedByTier: i, model },
           });
+        }
+        // H147 (caso real de 03/12/2026): "Mas o lead disse "sábado dia 12" sem especificar o horário. Vou
+        // perguntar qual horário prefere..." foi para a pessoa. Raciocínio no lugar da mensagem: refaz 1 vez.
+        const texto = [result.response?.message ?? ""].flat().join("\n");
+        if (result.response && !input.leitorInterno && falaSobreOLead(texto)) {
+          if (result.response.should_send_message === false || texto.search(SILENCE_MARKER_RE) >= 0) {
+            // Pediu silêncio e escreveu o motivo: fica só o marcador, que é o que o follow-up e a fila respeitam.
+            result.response.message = "[[NAO_ENVIAR]]";
+          } else if (!input.refeito) {
+            console.warn("[AI] raciocínio no lugar da mensagem: refazendo 1x");
+            const outra = await processWithAI({
+              ...input,
+              refeito: true,
+              newMessages: `${input.newMessages}\n\n[SISTEMA: seu rascunho falava sobre a pessoa, não com ela. Escreva só o que ela vai ler. Se ficou em dúvida, pergunte a ela. Mesmo formato JSON.]`,
+            });
+            if (outra.success && !outra.parse_failed) return outra;
+          }
         }
         return result;
       }

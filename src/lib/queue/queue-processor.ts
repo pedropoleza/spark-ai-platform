@@ -185,7 +185,7 @@ import {
 } from "@/lib/queue/targeting";
 // H88 rodada 2 (caso Alves Cury): 3ª ocorrência da mesma pergunta no turno é
 // bloqueada — regra de prompt não segurou (juiz venda-evasiva 31/08).
-import { turnRepeatVerdict, stripRepeatedAsks } from "@/lib/queue/followup-repeat-guard";
+import { recadoDeRepeticao, stripRepeatedAsks, turnRepeatVerdict } from "@/lib/queue/followup-repeat-guard";
 import { isChatMessageType, isHumanOutboundSource } from "@/lib/ghl/message-sources";
 import { canalHabilitado } from "@/lib/ghl/channel";
 import type { TargetingRules } from "@/types/agent";
@@ -207,7 +207,7 @@ import { agruparFalas } from "@/lib/queue/escolha-de-horario";
 import { agendaComAusencia, falasDaConversa, type AgendaComAusencia } from "@/lib/queue/ausencia-io";
 import { tirarLinkRepetido } from "@/lib/queue/link-repeat-guard";
 import { tirarEcoDoInicio } from "@/lib/queue/eco-guard";
-import { tirarMetaLinguagem } from "@/lib/queue/meta-guard";
+import { falaSobreOLead, tirarMetaLinguagem } from "@/lib/queue/meta-guard";
 import { fusoDoEstado, fusoNaFalaDoLead } from "@/lib/queue/lead-timezone";
 import { evaluateShouldRespond } from "@/lib/queue/should-respond";
 import { getLocationToken } from "@/lib/ghl/auth";
@@ -3226,7 +3226,12 @@ async function processGroup(
   // ocorrência do mesmo pedido é bloqueada: 1 regeneração com diretiva; se
   // repetir de novo, a re-pergunta é REMOVIDA deterministicamente (a parte que
   // responde o lead fica; o fluxo segue sem o dado, como o prompt já mandava).
+  const falaDoLead = separarTextoDoLead(group.aggregatedBody || "");
+  const historicoDoTurno =
+    messagesSettled.status === "fulfilled" ? messagesSettled.value?.messages?.messages || [] : [];
+  const ultimasFalas = agruparFalas(historicoDoTurno.filter((m) => isChatMessageType(m.messageType)));
   if (!group.syntheticTrigger) {
+    const combinando = { lead: falaDoLead.proprio, falas: ultimasFalas.map((f) => f.texto) };
     const assistantPrior = conversationTurns
       .filter((t) => t.role === "assistant")
       .map((t) => t.content);
@@ -3237,7 +3242,10 @@ async function processGroup(
         : [];
     const candTexto = bolhasCand.join("\n");
     if (candTexto.trim() && assistantPrior.length >= 2) {
-      const veredito = turnRepeatVerdict(candTexto, assistantPrior);
+      const veredito = turnRepeatVerdict(candTexto, assistantPrior, combinando);
+      const contaAntiga = veredito.repeated ? veredito : turnRepeatVerdict(candTexto, assistantPrior);
+      // H146: o registro guarda o rascunho e o que foi feito com ele, inclusive quando a regra soltou.
+      let desfecho = contaAntiga.repeated ? "turn_repeat_released" : null;
       if (veredito.repeated) {
         log("warn", `pergunta repetida ${veredito.occurrences}x na conversa — regenerando 1x`);
         const retryRepeat = await processWithAI({
@@ -3246,8 +3254,7 @@ async function processGroup(
           conversationMessages: compressed.turns,
           conversationHistory: "",
           newMessages:
-            safeNewMessages +
-            `\n\n[SISTEMA: você JÁ perguntou isso ${veredito.occurrences} vezes nesta conversa sem resposta: "${(veredito.matched || "").slice(0, 160)}". PROIBIDO perguntar de novo em qualquer formulação. Responda o que o lead trouxe e SIGA o fluxo sem esse dado (avance pra próxima etapa: ocupação, gancho ou a ponte pro Zoom). Mesmo formato JSON.]`,
+            `${safeNewMessages}\n\n${recadoDeRepeticao(veredito)}`,
           model: config.ai_model || "claude-sonnet-4-6",
           images: imageInputs.length > 0 ? imageInputs : undefined,
           responseSchema,
@@ -3263,35 +3270,33 @@ async function processGroup(
                 : []
             : [];
         const retryOk =
-          retryBolhas.length > 0 && !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior).repeated;
+          retryBolhas.length > 0 &&
+          !falaSobreOLead(retryBolhas.join("\n")) &&
+          !turnRepeatVerdict(retryBolhas.join("\n"), assistantPrior, combinando).repeated;
+        // strip vazio (a resposta ERA só a re-pergunta) mantém o original: 3ª pergunta ainda é melhor que
+        // turno mudo.
+        desfecho = "turn_repeat_kept";
         if (retryOk && retryRepeat.success && retryRepeat.response) {
           aiResult = retryRepeat;
-          await supabase.from("execution_log").insert({
-            agent_id: agent.id,
-            location_id: group.locationId,
-            contact_id: group.contactId,
-            conversation_id: group.conversationId,
-            action_type: "turn_repeat_regenerated",
-            action_payload: { matched: (veredito.matched || "").slice(0, 160), occurrences: veredito.occurrences },
-            success: true,
-          });
+          desfecho = "turn_repeat_regenerated";
         } else {
-          const strip = stripRepeatedAsks(bolhasCand, assistantPrior);
+          const strip = stripRepeatedAsks(bolhasCand, assistantPrior, combinando);
           if (strip.stripped && strip.messages.length > 0) {
             aiResult.response.message = strip.messages;
-            await supabase.from("execution_log").insert({
-              agent_id: agent.id,
-              location_id: group.locationId,
-              contact_id: group.contactId,
-              conversation_id: group.conversationId,
-              action_type: "turn_repeat_stripped",
-              action_payload: { matched: (veredito.matched || "").slice(0, 160), kept: strip.messages.length },
-              success: true,
-            });
+            desfecho = "turn_repeat_stripped";
           }
-          // strip vazio (a resposta ERA só a re-pergunta): mantém o original —
-          // 3ª pergunta ainda é melhor que turno mudo; fica auditado no warn.
         }
+      }
+      if (desfecho) {
+        await supabase.from("execution_log").insert({
+          agent_id: agent.id,
+          location_id: group.locationId,
+          contact_id: group.contactId,
+          conversation_id: group.conversationId,
+          action_type: desfecho,
+          action_payload: { matched: (contaAntiga.matched || "").slice(0, 160), occurrences: contaAntiga.occurrences, mesma_oferta: !!veredito.mesmaOferta, rascunho: candTexto.slice(0, 400) },
+          success: true,
+        });
       }
     }
   }
@@ -3305,9 +3310,6 @@ async function processGroup(
   // a oferta determinística), e o agendamento tem que cair no horário que o lead
   // disse no fuso DELE ("2 PM de Austin" não é 2 PM ET). Ver agenda-guard.ts.
   if (!aiResult.parse_failed) {
-    const falaDoLead = separarTextoDoLead(group.aggregatedBody || "");
-    const historicoDoTurno =
-      messagesSettled.status === "fulfilled" ? messagesSettled.value?.messages?.messages || [] : [];
     const guardaAgenda = await aplicarGuardasDeAgenda({
       resposta: aiResult.response,
       slotsIso: offeredSlotsIso,
@@ -3323,7 +3325,7 @@ async function processGroup(
       // H129 (chamado 527): a reunião que uma ação de agenda moveria. A do histórico
       // já veio neste turno; o CRM só é consultado quando ela não basta.
       citadoPeloLead: falaDoLead.citado,
-      falasAnteriores: agruparFalas(historicoDoTurno.filter((m) => isChatMessageType(m.messageType))),
+      falasAnteriores: ultimasFalas,
       reuniaoMarcada: group.syntheticTrigger
         ? undefined
         : async () => {

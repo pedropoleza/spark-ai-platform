@@ -18,6 +18,15 @@ const PADROES: RegExp[] = [
   /(?<![\p{L}])(etiqueta|tag)s?(?![\p{L}])/iu,
 ];
 
+/**
+ * H146: a IA devolveu o raciocínio no lugar da mensagem ("O lead disse "pode ser" sem especificar qual dos
+ * dois horários. Preciso perguntar..."). Acontece mais quando um recado de sistema vai junto: turno refeito
+ * assim não serve, e fica o rascunho.
+ */
+export function falaSobreOLead(texto: string): boolean {
+  return /(?<![\p{L}])[oa]\s+lead(?![\p{L}])/iu.test(texto);
+}
+
 export interface MetaGuardResult {
   messages: string[];
   removidas: string[];
