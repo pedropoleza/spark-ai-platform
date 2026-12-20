@@ -1739,8 +1739,12 @@ mostrou o que a bateria não cobria: para a lead da Califórnia, que ouviu "10 d
 primeira opção" marcava as 8 da manhã em 8 de 8. Às 11 da conta são 8 da manhã lá, cedo demais para oferecer,
 mas é o primeiro horário da lista, e o modelo voltava à lista para copiar a hora. Nos casos de antes a
 primeira oferecida era também a primeira da lista, e o erro não tinha como aparecer. Com o start_time junto
-de cada opção: 21 de 21 na Califórnia (eram 14 de 21) e nenhum dos outros casos piorou (97 de 106 na Bruna,
-26 de 26 no Bruno). Caso de teste em que o certo e o padrão dão a mesma resposta não prova nada.
+de cada opção a bateria deu 21 de 21 na Califórnia (eram 14 de 21) e nenhum dos outros casos piorou (97 de
+106 na Bruna, 26 de 26 no Bruno). Caso de teste em que o certo e o padrão dão a mesma resposta não prova nada.
+
+> 🔴 **Correção (2026-12-20, H145): não bastou.** As 21 repetições saíram no mesmo minuto, e o prompt leva a
+> hora: foi uma medida só, repetida 21 vezes. Espalhada por sete minutos, a mesma resposta ainda marcava as 8
+> da manhã em 10 de 21.
 
 **Leitura das nossas ofertas:** das 826 mensagens reais com 2 horas ou mais (90 dias), 672 têm ordem e
 nenhuma saiu errada, nem tirando da agenda um horário de cada vez. As outras ficam com o texto de antes.
@@ -1879,3 +1883,67 @@ ritmo, em 25 s: 122 conseguiram (a que falhou é uma conta que o CRM emite e diz
 
 **Como ler a rotina com a autorização perdida:** ela responde 500 em toda passagem, porque a renovação da agência
 falha. O estado da reserva está em `reserva[0]` na resposta e no log (`contas, novas, semAcesso, falhas, vencendo`).
+
+## H145 (2026-12-20): a IA do quanto antes só marca o horário que o lead leu ou pediu
+
+**O que aconteceu.** Com o H142 no ar, a lead da Califórnia que lê "às 10 da manhã no seu horário (1 PM ET) ou
+às 6 da noite" e responde "a primeira opção" ainda saía marcada às 8 da manhã dela, em 10 de 21 tentativas. É a
+primeira linha da lista da agenda, cedo demais para oferecer, e ela nunca leu esse horário. O modelo juntava
+"a primeira" do nosso lembrete com a primeira da lista.
+
+**Duas mudanças.**
+1. **O texto dá nome às opções.** `1ª opção ("a primeira") = …` no lugar de `"a primeira" = …`, e o prompt avisa
+   quando a 1ª opção não é o primeiro horário da lista. Quando só a 1ª cai na segunda-feira, nenhuma das duas
+   leva apelido: com ele só na 1ª, "a segunda opção" deixava de marcar.
+2. **A guarda de agenda não deixa marcar um terceiro horário** (`marcarSemCombinar`, em `agenda-guard.ts`).
+   Depois de oferecer dois, marcar outro só vale se o lead pediu: disse a hora, ou disse um dia que só tem
+   aquele horário livre, ou em que a gente já tinha oferecido aquele (`leadPediuOutroHorario`). Senão a IA
+   refaz uma vez, com as duas opções na frente; se insistir, nada é marcado e o lead recebe "Só para eu marcar
+   certinho: qual fica melhor, A ou B?". Se ele responder e a IA ainda quiser o mesmo terceiro horário, a
+   pergunta passa a ser "posso confirmar C?", para um "sim" resolver e ninguém ficar em volta da mesma
+   pergunta. Com reunião já marcada, quem decide é a guarda do H129.
+
+**Por que uma guarda, se o H142 recusou ler a resposta do lead.** Lá o código escolhia por ele e agendava.
+Aqui ele só confere o horário que o modelo quer gravar, e na dúvida pergunta: o pior caso é uma pergunta a
+mais, com os dois horários.
+
+**Só vale com "O quanto antes" ligado**, porque a ordem da oferta só existe nesse modo. Hoje são dois agentes,
+Bruna e Bruno da Alves Cury.
+
+**Medido com o texto novo e o do ar lado a lado, no mesmo minuto**, porque a hora do prompt muda a resposta mais
+do que a redação:
+
+| | no ar | texto novo |
+|---|---|---|
+| A conversa da Califórnia, 7 minutos diferentes, 3 respostas em cada | 11 de 21 | 21 de 21 |
+| 57 respostas diferentes, 3 rodadas | 156 de 171 | 159 de 171 |
+| dessas, os 11 casos da Califórnia | 30 de 33 | 33 de 33 |
+
+As 12 que sobram no texto novo são 4 casos que erram igual no texto do ar: três horários na mesma oferta,
+"Segunda está ótimo" quando só uma das duas cai na segunda (a IA confirma a hora em vez de marcar), e "a
+primeira" respondendo a outra pergunta (vídeo ou ligação, dois tipos de seguro). O pedido para refazer, sozinho,
+acertou 20 de 20 com o modelo de verdade. Trocar a numeração da lista de agora por traços não mudou nenhum dos
+quatro e fez a IA oferecer cinco horários de uma vez num quinto caso: ficou com números.
+
+**A guarda em agendamentos reais** (150 dias, a frota toda, 1.202 com a conversa completa): 348 vieram depois
+de uma oferta de dois horários. 323 marcaram um dos dois, 18 foram pedidos pelo lead, e a guarda pararia 7: em 6
+o horário estava mesmo errado, e 1 era "pode ser qualquer horário". Cinco dos seis são de outros agentes, que
+não usam "O quanto antes": estender a guarda à frota é mudança à parte.
+
+**A revisão independente barrou a primeira versão da guarda.** O que ela achou, tudo com teste:
+- a hora de uma das opções valia mesmo quando o lead dizia outro dia ("hoje tá corrido, amanhã às 2 pode ser?"),
+  e o dia era procurado na fala toda. Agora vale o dia da oração em que está a hora;
+- "a 1", "1, por favor" e "a 1ª" contavam como 1 hora, e data de nascimento contava como dia e hora;
+- o horário era julgado como o modelo escreveu, e não como o executor vai gravar (o offset errado do H66);
+- o fuso que o lead acabou de dizer ("3 da tarde, horário de Nova York") perdia para o da conversa;
+- refeito sem a ação, mas com "fechado para as 10", o texto seguia para o lead sem nada marcado;
+- a pergunta saía igual para sempre quando a IA insistia.
+
+**Limites conhecidos.** "Apto 4" e "tenho 1 dúvida" ainda são lidos como hora (só faz a guarda deixar passar).
+"Hora do Brasil" não é reconhecida como fuso. "Só consigo depois das 5" recebe as duas opções mais uma vez
+antes de seguir. O lead da Califórnia que diz "amanhã às 2" num dia que ninguém ofereceu ainda pode sair
+marcado às 2 da conta. O que ele escreveu antes de uma resposta com citação, no mesmo lote, se perde antes
+de chegar aqui (`separarTextoDoLead`).
+
+**Testes:** `scripts/test-h145-so-marca-o-combinado.ts` (120) e as cenas da H145 em
+`scripts/test-h140-turno-completo.ts`. Tirar do código, uma a uma, 145 proteções derruba algum teste em todas.
