@@ -4,6 +4,17 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-23] As IAs não ficam mais surdas por causa do nosso limite (H149)
+
+### Fixed
+- **O CRM pausava a entrega de mensagens para todas as IAs** (09/11, 27/11, 12/12 e 21/12): o limite de 50 chamadas por
+  minuto por IP recusava entrega legítima, e com menos de 90% de sucesso ele parava de mandar. Agora a rota confere a
+  assinatura do CRM e nunca recusa o que ele assinou. O limite continua valendo para quem chega sem assinatura.
+- Conta no teto de gasto responde 200 com o motivo, em vez de 402.
+
+### Removed
+- `GHL_WEBHOOK_SECRET`: o CRM não usa segredo compartilhado, e configurar a variável recusaria todas as mensagens.
+
 ## [2026-12-17] Alves Cury: reunião o quanto antes e o fuso do lead no contato (H140)
 
 ### Added

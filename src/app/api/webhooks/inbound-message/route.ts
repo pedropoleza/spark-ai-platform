@@ -93,6 +93,7 @@ import { isWithinWorkingHours, nextWorkingHourStart } from "@/lib/queue/working-
 import { classifyLastOutbound, extractAiSentTexts } from "@/lib/queue/human-takeover";
 import { NON_HUMAN_SOURCES } from "@/lib/ghl/message-sources";
 import { reportError } from "@/lib/admin-signals/report-error";
+import { conferirAssinaturaDoCrm } from "@/lib/webhooks/assinatura-crm";
 import type { TargetingRules } from "@/types/agent";
 
 // ===== Cutover Stevo (Pedro 2026-05-20) =====
@@ -109,7 +110,9 @@ function isStevoInboundPrimary(): boolean {
 
 export async function POST(request: NextRequest) {
   try {
-    const rawBody = await request.text();
+    // Os bytes como chegaram: a assinatura do CRM vale sobre eles (H149).
+    const bruto = new Uint8Array(await request.arrayBuffer());
+    const rawBody = new TextDecoder().decode(bruto);
     let body: Record<string, unknown>;
     try {
       body = JSON.parse(rawBody);
@@ -118,64 +121,39 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "invalid_json" }, { status: 400 });
     }
 
-    // ===== SEGURANÇA: Validar origem =====
-    // Se GHL_WEBHOOK_SECRET está setado, signature é OBRIGATÓRIA.
-    // Se não está setado + WEBHOOK_REQUIRE_SIGNATURE=true, bloqueia tudo (fail-closed em prod).
-    // Se nenhum dos dois, aceita sem verificar (só usar em dev).
-    const webhookSecret = process.env.GHL_WEBHOOK_SECRET;
-    const requireSignature = process.env.WEBHOOK_REQUIRE_SIGNATURE === "true";
-
-    if (webhookSecret) {
-      const signature = request.headers.get("x-ghl-signature") ||
-        request.headers.get("x-signature") ||
-        request.headers.get("x-webhook-signature");
-
-      if (!signature) {
-        console.warn("[Webhook] Missing signature header — rejecting (secret is configured)");
-        return NextResponse.json({ error: "missing_signature" }, { status: 401 });
-      }
-
-      const { createHmac, timingSafeEqual } = await import("crypto");
-      const expectedSig = createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
-      const sigBuf = Buffer.from(signature, "utf8");
-      const expBuf = Buffer.from(expectedSig, "utf8");
-      if (sigBuf.length !== expBuf.length || !timingSafeEqual(sigBuf, expBuf)) {
-        console.warn("[Webhook] Invalid signature — rejecting");
-        return NextResponse.json({ error: "invalid_signature" }, { status: 401 });
-      }
-    } else if (requireSignature) {
-      console.error("[Webhook] WEBHOOK_REQUIRE_SIGNATURE=true mas GHL_WEBHOOK_SECRET não configurado — rejeitando");
-      return NextResponse.json({ error: "server_misconfigured" }, { status: 500 });
-    } else {
-      // Pedro 2026-05-28 (F20): GHL não usa secret HMAC pra inbound webhook
-      // (usa Ed25519 público, que ainda não implementamos). Em vez de assinar,
-      // aplicamos mitigações defensivas:
-      //   1. Rate limit por IP (50/min) — checkWebhookRateLimit logo abaixo
-      //   2. Cost circuit breaker — mesma função
-      //   3. Anomaly signal (>5 IPs únicos/min/location) — dentro do helper
-      // Não dispara signal sobre "secret faltando" porque secret HMAC não é
-      // o esquema do GHL — seria mensagem confusa.
-      console.warn("[Webhook] No HMAC signature (GHL usa Ed25519 público — implementação pendente). Mitigações defensivas ativas.");
-    }
-
-    // F20 (Pedro 2026-05-28): rate limit por IP + cost circuit breaker.
-    // Bloqueia DDoS trivial sem signature.
+    // ===== SEGURANÇA: quem mandou? (H149) =====
+    // O CRM assina cada entrega. Assinada: passa direto, porque recusar entrega legítima com 429
+    // fazia ele pausar os webhooks e deixar todas as IAs surdas. Sem assinatura válida (webhook de
+    // automação, teste, chamada forjada): limite por IP, como sempre (F20).
+    const assinatura = await conferirAssinaturaDoCrm(bruto, request.headers);
     const xForwardedFor = request.headers.get("x-forwarded-for") || "";
     const clientIp = xForwardedFor.split(",")[0]?.trim() || request.headers.get("x-real-ip") || "unknown";
     const locId = (body.locationId || body.location_id) as string | undefined;
+    // String(): o corpo sem assinatura vem de qualquer um, e o id pode não ser texto.
+    const locCurto = String(locId || "-").slice(0, 8);
+    if (!assinatura.ok) {
+      console.warn(`[Webhook] sem assinatura válida (${assinatura.motivo}) kid=${assinatura.kid ?? "-"} ip=${clientIp.slice(0, 20)} loc=${locCurto}`);
+      if (process.env.WEBHOOK_REQUIRE_SIGNATURE === "true") {
+        return NextResponse.json({ error: "invalid_signature" }, { status: 401 });
+      }
+    }
     {
-      const { checkWebhookRateLimit } = await import("@/lib/webhooks/rate-limit");
-      const rlCheck = await checkWebhookRateLimit(clientIp, locId || null);
+      const { checkWebhookRateLimit, checkLocationCostCap } = await import("@/lib/webhooks/rate-limit");
+      const rlCheck = assinatura.ok
+        ? await checkLocationCostCap(locId || null)
+        : await checkWebhookRateLimit(clientIp, locId || null);
       if (!rlCheck.allowed) {
         console.warn(
-          `[Webhook] BLOCKED ${rlCheck.reason} ip=${clientIp.slice(0, 20)} loc=${locId?.slice(0, 8) || "—"} count=${rlCheck.current_count}/${rlCheck.cap}`,
+          `[Webhook] BLOCKED ${rlCheck.reason} ip=${clientIp.slice(0, 20)} loc=${locCurto} count=${rlCheck.current_count}/${rlCheck.cap}`,
         );
         if (rlCheck.reason === "rate_limit") {
           return NextResponse.json({ error: "rate_limited" }, { status: 429 });
         }
         // cost_cap: bot continua respondendo mesmo com cap atingido seria
         // runaway. Aqui hard-stop até reset mensal ou admin aumentar cap.
-        return NextResponse.json({ error: "cost_cap_reached" }, { status: 402 });
+        // H149: 200 e não 402. Uma conta no teto contava como falha de entrega da frota inteira. O preço:
+        // o CRM não tenta de novo, e aumentar o cap não traz de volta o que chegou enquanto ele valia.
+        return NextResponse.json({ received: true, skipped: "cost_cap_reached" });
       }
     }
 

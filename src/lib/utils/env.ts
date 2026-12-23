@@ -56,9 +56,6 @@ export function validateEnv(): void {
     if (process.env.NEXT_PUBLIC_DEV_MODE === "true") {
       console.error("[env] 🚨 NEXT_PUBLIC_DEV_MODE=true em produção — botão de dev-login aparecerá na UI.");
     }
-    if (!process.env.GHL_WEBHOOK_SECRET) {
-      console.warn("[env] ⚠️  GHL_WEBHOOK_SECRET não configurado — webhook aceita requests sem assinatura. Configure + WEBHOOK_REQUIRE_SIGNATURE=true para prod.");
-    }
     if (!process.env.ASSISTANT_HUB_LOCATION_ID?.trim()) {
       // H29 2026-05-20: env virou opcional — hub agora é resolvido via DB
       // (resolveActiveHubAgents em hub-resolver.ts). Env mantida como fallback

@@ -32,7 +32,6 @@ async function loadHealth() {
     BULK_SEQUENCES_ENABLED: process.env.BULK_SEQUENCES_ENABLED === "1",
     RECURRING_CAMPAIGNS_ENABLED: process.env.RECURRING_CAMPAIGNS_ENABLED === "1",
     WEBHOOK_REQUIRE_SIGNATURE: process.env.WEBHOOK_REQUIRE_SIGNATURE === "true",
-    has_ghl_webhook_secret: !!process.env.GHL_WEBHOOK_SECRET,
   };
 
   const [
@@ -198,16 +197,11 @@ export default async function HealthPage() {
           <FlagPill label="Outreach runner" on={h.flags.OUTREACH_RUNNER_ENABLED} />
           <FlagPill label="Bulk sequences" on={h.flags.BULK_SEQUENCES_ENABLED} />
           <FlagPill label="Recurring campaigns" on={h.flags.RECURRING_CAMPAIGNS_ENABLED} />
-          <FlagPill
-            label="Webhook GHL assinado"
-            on={h.flags.WEBHOOK_REQUIRE_SIGNATURE && h.flags.has_ghl_webhook_secret}
-            warning={!h.flags.has_ghl_webhook_secret}
-          />
+          <FlagPill label="Só webhook assinado" on={h.flags.WEBHOOK_REQUIRE_SIGNATURE} />
         </div>
-        {!h.flags.has_ghl_webhook_secret && (
-          <div style={{ padding: "10px 16px", background: "#fef3c7", borderTop: "1px solid #f59e0b", fontSize: 12.5, color: "#78350f" }}>
-            <ShieldAlert size={14} style={{ verticalAlign: "-2px", marginRight: 6 }} />
-            <strong>Atenção:</strong> webhook GHL aceita requests sem assinatura. Gere secret no GHL Developer Portal → seta <code>GHL_WEBHOOK_SECRET</code> + <code>WEBHOOK_REQUIRE_SIGNATURE=true</code> no Vercel.
+        {!h.flags.WEBHOOK_REQUIRE_SIGNATURE && (
+          <div className="muted" style={{ padding: "10px 16px", borderTop: "1px solid var(--line)", fontSize: 12.5 }}>
+            Entrega assinada pelo Spark Leads passa direto. Sem assinatura válida, vale o limite de 50 por minuto por IP.
           </div>
         )}
       </div>

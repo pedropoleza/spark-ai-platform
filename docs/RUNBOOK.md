@@ -155,6 +155,22 @@ Campos úteis em `metadata->>` ou `metadata->`:
 
 ## 🚨 Incidentes recentes (referência rápida)
 
+### IA de lead surda: o CRM pausou a entrega (09/11, 27/11, 12/12 e 21/12/2026)
+- **Sintoma:** nenhuma linha nova em `message_queue`, em nenhuma conta, enquanto os leads escrevem. O OS avisa em 2 h
+  (alerta `ia-lead-sem-entrada`).
+- **Causa:** a cada 3 dias (perto de 01:00 UTC) o CRM mede a taxa de sucesso do endereço nas últimas 72 h. Com mais de
+  10 mil entregas e menos de 90%, avisa por e-mail; na segunda vez seguida, pausa. Qualquer resposta fora de 2xx conta
+  como falha e volta em até 12 tentativas.
+- **Medir:** Marketplace > app > Insights > Logs > Endpoint health; ou, pela Vercel:
+  `vercel logs requests --since <ISO> --until <ISO> -n 10000 --json -q 'requestPath:"/api/webhooks/inbound-message" AND requestMethod:POST AND environment:production'`
+  e contar `httpStatus`. O `-n` para em 10.000 linhas, das mais novas para trás, que são umas 6 horas: divida as 72 h
+  em janelas até o resumo (`pagination.hasMore`) vir falso em todas.
+- **Consertar antes de religar:** se houver 429, a assinatura não está conferindo. Procure `sem assinatura válida` no
+  log (traz o motivo e o kid) e leia a H149. O guia do CRM diz se a chave trocou.
+- **Religar:** Marketplace > app > Advanced Settings > Webhooks: ligar de novo os eventos, nos dois apps. O mínimo para
+  as IAs é InboundMessage, OutboundMessage, ContactUpdate, OpportunityCreate e OpportunityStageUpdate.
+- **O que chegou durante a pausa não volta sozinho:** confira as conversas dos leads que escreveram no período.
+
 ### Whisper 429 quota exceeded (2026-05-03)
 - **Sintoma:** bot responde "Não consigo processar áudio"
 - **Causa:** OpenAI key sem créditos
