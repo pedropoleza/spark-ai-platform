@@ -2054,3 +2054,36 @@ da janela. Vale para os dois modos (curva da IA e passos manuais), no fuso do le
 - **Fica de fora:** o adiamento do H141 (CRM fora do ar), que já dá lugar ao próximo toque quando ele chega em menos
   de 1 hora; e as sequências já gravadas, que não são recalculadas. A única pendente colada em 20/12, da Deysia
   (Bruna, toques 2 e 3 às 8h de 21/12), foi espaçada à mão para 8h e 12h.
+
+## H149 (2026-12-23): entrega assinada pelo CRM não passa pelo limite por IP
+
+**O que aconteceu.** Todas as IAs de lead ficaram surdas quatro vezes (09/11, 27/11, 12/12 e 21/12, sempre perto de
+01:00 UTC). O CRM confere cada endereço a cada 3 dias: com mais de 10 mil entregas e menos de 90% de sucesso, avisa
+na primeira vez e pausa a entrega na segunda. Quem derrubava a taxa era o nosso limite de 50 chamadas por minuto por
+IP (F20): o CRM manda a frota inteira por poucos IPs. De 18 a 21/12 foram 114.989 entregas e 11.645 recusas, todas
+429, nenhuma de outro tipo: 89,9%. Cada recusa ainda volta em até 12 novas tentativas, que passam pelo mesmo limite.
+
+**Decisão.** `conferirAssinaturaDoCrm` (`webhooks/assinatura-crm.ts`) confere a assinatura Ed25519 que vem em toda
+entrega (`X-GHL-Signature` sobre o corpo cru) e a entrega assinada nunca é recusada nem conta no limite. Quem chega
+sem assinatura válida segue no limite de sempre.
+
+- **Só libera, nunca recusa.** Se a conferência falhar (chave trocada, API de chaves fora), vale a regra antiga.
+- **A chave troca, e trocou dois dias antes** (21/12/2026, 07:30 UTC). A atual está no código, e um kid desconhecido
+  é buscado na API pública de chaves e fica na memória. A próxima troca não exige publicar nada.
+- **A busca tem freio:** 1,5 s de prazo, 5 por minuto por instância e espera de 10 min para kid que não existe. O kid
+  vem de fora: sem isso, chamada forjada viraria pedido de rede. O limite que sobra: logo depois de uma troca, alguém
+  mandando 5 kids forjados por minuto a cada instância seguraria a chave nova, e a entrega voltaria ao limite por IP.
+- **Conta no teto de gasto responde 200** (`skipped: cost_cap_reached`), não 402. O 402 não apareceu nas 114.989
+  entregas, mas uma conta no teto com volume alto derrubaria a entrega de todas as outras. O preço: o 402 voltava em
+  até 12 tentativas, e aumentar o teto a tempo recuperava a mensagem; agora ela não volta. Em 23/12 a conta que mais
+  gastou no mês estava em 12% do teto.
+- **Repetição não é barrada aqui.** A assinatura prova quem mandou, não que é a primeira vez. Mensagem repetida
+  continua caindo no índice único de `ghl_message_id`.
+- **`GHL_WEBHOOK_SECRET` saiu.** O CRM não assina com segredo compartilhado: configurar a variável, como a tela de
+  saúde pedia, recusaria 100% das entregas. `WEBHOOK_REQUIRE_SIGNATURE=true` continua existindo e agora quer dizer
+  "só entra o que o CRM assinou"; segue desligada, porque a ação Webhook de uma automação também pode chamar esta rota,
+  e ela não assina.
+- **De brinde,** cada entrega deixa de fazer de 2 a 3 idas ao banco.
+
+**Testes:** `scripts/test-h149-webhook-assinado.ts` (62; no código anterior, 31 falham). Como medir a taxa e religar a
+entrega: RUNBOOK, "IA de lead surda".

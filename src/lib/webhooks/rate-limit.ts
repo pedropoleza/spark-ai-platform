@@ -1,8 +1,9 @@
 /**
  * Webhook rate limit + anomaly detection (Pedro 2026-05-28 F20).
  *
- * GHL não dá secret HMAC pra inbound webhook (usa Ed25519 público, que vai
- * ser implementado em iteração futura). Enquanto isso, mitigações:
+ * H149 (23/12/2026): entrega com a assinatura do CRM conferida (assinatura-crm.ts) só passa pelo
+ * item 2. O CRM manda a frota inteira por poucos IPs, e o 429 em entrega legítima fez ele pausar
+ * os webhooks quatro vezes. Os itens 1 e 3 valem para quem chega sem assinatura válida:
  *
  *   1. Rate limit por IP: max 50 hits/min do mesmo IP. Bloqueia DDoS trivial.
  *   2. Cost circuit breaker: se location atingiu monthly_spend_cap_usd,
@@ -31,8 +32,31 @@ export interface RateLimitCheck {
   cap?: number;
 }
 
+/** Cost circuit breaker: location atingiu o cap mensal. Fail-open, como o resto do arquivo. */
+export async function checkLocationCostCap(locationId: string | null): Promise<RateLimitCheck> {
+  if (!locationId) return { allowed: true };
+  try {
+    const { isMonthlyCapReached } = await import("@/lib/billing/charge");
+    const capCheck = await isMonthlyCapReached(locationId, 0);
+    if (!capCheck.blocked) return { allowed: true };
+    return {
+      allowed: false,
+      reason: "cost_cap",
+      current_count: Math.round(capCheck.spentSoFar),
+      cap: capCheck.cap,
+    };
+  } catch (err) {
+    console.warn(
+      "[webhook-rate-limit] cost cap falhou (fail-open):",
+      err instanceof Error ? err.message.slice(0, 200) : err,
+    );
+    return { allowed: true };
+  }
+}
+
 /**
- * Registra um hit e valida rate limit + cost circuit breaker.
+ * Registra um hit e valida rate limit + cost circuit breaker. Só para entrega SEM assinatura
+ * válida; a assinada usa checkLocationCostCap (H149).
  * Retorna allowed=false quando:
  *   - IP excedeu RATE_LIMIT_MAX_HITS no último minuto
  *   - Location atingiu monthly_spend_cap_usd
@@ -115,20 +139,7 @@ export async function checkWebhookRateLimit(
     // Cost circuit breaker: location atingiu cap mensal = bloqueia webhook.
     // Diferente do billing existente que só pula CHARGE (bot continua
     // respondendo, dono come custo). Aqui em modo "atingiu = stop".
-    if (locationId) {
-      const { isMonthlyCapReached } = await import("@/lib/billing/charge");
-      const capCheck = await isMonthlyCapReached(locationId, 0);
-      if (capCheck.blocked) {
-        return {
-          allowed: false,
-          reason: "cost_cap",
-          current_count: Math.round(capCheck.spentSoFar),
-          cap: capCheck.cap,
-        };
-      }
-    }
-
-    return { allowed: true };
+    return await checkLocationCostCap(locationId);
   } catch (err) {
     console.warn(
       "[webhook-rate-limit] check falhou (fail-open):",

@@ -23,7 +23,6 @@ export async function GET() {
     BULK_SEQUENCES_ENABLED: process.env.BULK_SEQUENCES_ENABLED === "1",
     RECURRING_CAMPAIGNS_ENABLED: process.env.RECURRING_CAMPAIGNS_ENABLED === "1",
     WEBHOOK_REQUIRE_SIGNATURE: process.env.WEBHOOK_REQUIRE_SIGNATURE === "true",
-    has_ghl_webhook_secret: !!process.env.GHL_WEBHOOK_SECRET,
     AGENT_MOTOR_UNIFIED: process.env.AGENT_MOTOR_UNIFIED === "1",
     AGENT_ENTITLEMENTS_ENFORCED: process.env.AGENT_ENTITLEMENTS_ENFORCED === "1",
     GROUP_CAMPAIGNS_ENABLED: process.env.GROUP_CAMPAIGNS_ENABLED === "1",
@@ -133,9 +132,10 @@ export async function GET() {
       },
       runners: runnersHealth.data || [],
       hints: {
-        webhook_security: flags.has_ghl_webhook_secret && flags.WEBHOOK_REQUIRE_SIGNATURE
-          ? "✅ GHL signature obrigatória"
-          : "⚠️ Webhook GHL aceita requests sem assinatura (gere secret no GHL Developer Portal)",
+        // H149: a assinatura do CRM é conferida sempre; a flag só decide o que fazer com quem não assina.
+        webhook_security: flags.WEBHOOK_REQUIRE_SIGNATURE
+          ? "✅ Só entra entrega assinada pelo CRM"
+          : "✅ Entrega assinada pelo CRM passa direto; sem assinatura, limite por IP",
         prospeccao_status:
           flags.OUTREACH_RUNNER_ENABLED && flags.BULK_SEQUENCES_ENABLED && flags.RECURRING_CAMPAIGNS_ENABLED
             ? "✅ 3 runners ativos"
