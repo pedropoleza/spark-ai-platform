@@ -198,7 +198,8 @@ export async function trocar(
     espera(atendendo ? PRAZOS.trocaMs : PRAZOS.caladoMs).then(() => void motivos.add("o CRM não respondeu")),
   ]);
   if (atrasado) return atrasado;
-  waitUntil(Promise.race([chegou.then(seChegarTarde), espera(PRAZOS.caladoMs)]).catch(() => {}));
+  // Todas recusadas: não há par a caminho, e segurar a função só rendia "Task timed out" no log.
+  waitUntil(Promise.race([chegou.then(seChegarTarde), Promise.all(falhas), espera(PRAZOS.caladoMs)]).catch(() => {}));
   throw new Error([...motivos].join(" | "));
 }
 

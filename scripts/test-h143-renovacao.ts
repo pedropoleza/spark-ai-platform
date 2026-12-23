@@ -417,6 +417,17 @@ async function main() {
   mundo({ valido: "outro" });
   confere("autorização perdida: o erro do CRM aparece", /invalid_grant/.test(await erroDe(refreshCompanyToken(CO))));
   confere("e ela não fica batendo no CRM", /cooldown.*RE-AUTORIZAR/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 3);
+  t0 = Date.now();
+  await Promise.all(segurados);
+  confere("recusada de vez, nada segura a função depois da resposta", segurados.length > 0 && Date.now() - t0 < 60, `${Date.now() - t0} ms`);
+  passar(6 * 60_000);
+  PRAZOS.caladoMs = 400;
+  mundo({ linha: (n) => (n === 1 ? "some" : "corrida") });
+  await erroDe(refreshCompanyToken(CO));
+  t0 = Date.now();
+  await Promise.all(segurados);
+  confere("com uma tentativa ainda no ar, a função espera por ela", Date.now() - t0 > 250, `${Date.now() - t0} ms`);
+  PRAZOS.caladoMs = 120;
   passar(60_000);
   confere("um minuto depois ainda espera", /cooldown/.test(await erroDe(refreshCompanyToken(CO))) && m.pedidosAoCrm.length === 3);
   passar(5 * 60_000);
