@@ -12,6 +12,9 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
   assinatura do CRM e nunca recusa o que ele assinou. O limite continua valendo para quem chega sem assinatura.
 - Conta no teto de gasto responde 200 com o motivo, em vez de 402.
 
+- Com a renovação da chave da agência recusada de vez, a função ficava 60 s presa depois de responder, esperando um par
+  que não viria (57 vezes em 1h40 de 23/12, no log como `Task timed out`). Agora só espera se ainda há tentativa no ar.
+
 ### Removed
 - `GHL_WEBHOOK_SECRET`: o CRM não usa segredo compartilhado, e configurar a variável recusaria todas as mensagens.
 
