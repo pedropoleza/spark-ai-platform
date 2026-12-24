@@ -589,7 +589,7 @@ export async function POST(request: NextRequest) {
     quantoAntes: quantoAntesTeste,
     comoProporLab,
     ausenciaLead: agendaAusenciaTeste
-      ? { rotulo: agendaAusenciaTeste.rotulo || null, semVolta: agendaAusenciaTeste.semVolta }
+      ? { rotulo: agendaAusenciaTeste.rotulo || null, semVolta: agendaAusenciaTeste.semVolta, rotina: agendaAusenciaTeste.rotina }
       : null,
     slotsEmpty: shouldFetchSlots && !slotsFetchFailed && !agendaTravadaTeste && availableSlots.trim() === "",
     knowledgeBase: knowledgeBase.length > 0 ? knowledgeBase : undefined,
@@ -688,7 +688,7 @@ export async function POST(request: NextRequest) {
       pularOferta: false,
       ausencia:
         agendaAusenciaTeste && agendaAusenciaTeste.ausencias.length > 0
-          ? { ausencias: agendaAusenciaTeste.ausencias, tz: fusoLeadTeste?.tz ?? locationTz, rotulo: agendaAusenciaTeste.rotulo }
+          ? { ausencias: agendaAusenciaTeste.ausencias, tz: fusoLeadTeste?.tz ?? locationTz, rotulo: agendaAusenciaTeste.rotulo, rotina: agendaAusenciaTeste.rotina }
           : null,
       citadoPeloLead: falaDoLead.citado,
       falasAnteriores: ultimasFalas,

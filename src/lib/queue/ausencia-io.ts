@@ -7,7 +7,9 @@ import type { createAdminClient } from "@/lib/supabase/admin";
 import { isChatMessageType } from "@/lib/ghl/message-sources";
 import { filterSlotsToBusinessHours } from "@/lib/ai/slots-format";
 import { normalizarFala } from "@/lib/queue/escolha-de-horario";
+import { lerRotina, rotinaLigada, rotuloDaRotina, type RotinaDoLead } from "@/lib/queue/rotina-lead";
 import {
+  ausenciasDaRotina,
   buscarMaisHorariosDesde,
   filtrarSlotsDaAusencia,
   juntarSlots,
@@ -78,6 +80,8 @@ export interface AgendaComAusencia {
   semVolta: boolean;
   retirados: number;
   buscouMais: boolean;
+  /** H152: os dias e a hora em que ele pode sempre ("só domingo"), ou null. */
+  rotina: RotinaDoLead | null;
 }
 
 const contar = (s: Record<string, unknown>) =>
@@ -107,8 +111,20 @@ export async function agendaComAusencia(p: {
     console.error("[Ausencia] leitura falhou (segue sem):", e instanceof Error ? e.message : e);
     lida = { ausencias: [], semVolta: false };
   }
-  const { ausencias, semVolta } = lida;
-  if (ausencias.length === 0) return { slots: p.slots, ausencias, rotulo: "", semVolta, retirados: 0, buscouMais: false };
+  const { semVolta } = lida;
+  let ausencias = lida.ausencias;
+  let rotina: RotinaDoLead | null = null;
+  try {
+    rotina = rotinaLigada() ? lerRotina(p.falas, p.tzLead) : null;
+  } catch (e) {
+    console.error("[Ausencia] rotina do lead falhou (segue sem):", e instanceof Error ? e.message : e);
+  }
+  // Só a hora ("só depois das 7"): vale se sobra horário. Sem nada, quem responde é a guarda, com o mais tarde que existe.
+  if (rotina?.dias.length === 0 && contar(filtrarSlotsDaAusencia(p.slots, ausenciasDaRotina(rotina, p.tzLead, p.agora), p.tzLead)) === 0) rotina = null;
+  // A mesma frase ("só domingo") também foi lida como "fora até sábado": vale a rotina.
+  const soDestaVez = rotina ? ausencias.filter((a) => a.regra !== "so_em" || a.ditaEm !== rotina.ditaEm) : ausencias;
+  if (rotina) ausencias = [...soDestaVez, ...ausenciasDaRotina(rotina, p.tzLead, p.agora)];
+  if (ausencias.length === 0) return { slots: p.slots, ausencias, rotulo: "", semVolta, retirados: 0, buscouMais: false, rotina };
   let slots = filtrarSlotsDaAusencia(p.slots, ausencias, p.tzLead);
   const retirados = contar(p.slots) - contar(slots);
   let buscouMais = false;
@@ -124,5 +140,7 @@ export async function agendaComAusencia(p: {
       console.warn("[Ausencia] free-slots depois da volta falhou (segue sem):", e instanceof Error ? e.message : e);
     }
   }
-  return { slots, ausencias, rotulo: rotuloDasAusencias(ausencias, p.tzLead, p.agora), semVolta, retirados, buscouMais };
+  const fora = rotuloDasAusencias(soDestaVez, p.tzLead, p.agora);
+  const rotulo = rotina ? [`só pode ${rotuloDaRotina(rotina)}`, fora].filter(Boolean).join("; ") : fora;
+  return { slots, ausencias, rotulo, semVolta, retirados, buscouMais, rotina };
 }
