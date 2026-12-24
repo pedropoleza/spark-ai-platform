@@ -134,7 +134,7 @@ export function stripLeadingGreetings(msg: string): string {
 
 /**
  * H150: a bolha é só cumprimento e apresentação? Cortar o começo de "Olá, Marta! Eu sou a Laura, da
- * Vergus Finance." deixava um pedaço que não é frase: o candidato lia "Da Vergus Finance.".
+ * Vergus Finance." deixava um pedaço que não é frase: a mensagem saía "Da Vergus Finance.".
  */
 function abertura(msg: string): { apresentou: boolean; temAssunto: boolean } {
   let resto = msg, apresentou = false;

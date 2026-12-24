@@ -2094,7 +2094,8 @@ entrega: RUNBOOK, "IA de lead surda".
 histórico do CRM já traz a mensagem que o lead acabou de mandar, então a primeira resposta era contada como "TURNO 2":
 o modelo lia "VOCÊ JÁ SE APRESENTOU" e o corte de saudação ainda tirava o começo se ele insistisse. No laboratório a
 mensagem atual ficava fora da conta, e o dono testava uma apresentação que o lead não recebia. Era o limite conhecido
-de `scripts/apply-bianca-abertura-v2.ts` (01/10), e o que o dono da Vergus via como "não funciona" (23/12).
+de `scripts/apply-bianca-abertura-v2.ts` (01/10). Na Vergus, a Laura se apresentava no laboratório e, no WhatsApp do
+dono, a primeira mensagem saía "Da Vergus Finance." (medido em 23/12).
 
 **Decisão.** `turnosAntesDaResposta` (`ai/turnos-anteriores.ts`): sem nenhuma fala nossa no histórico (IA, equipe ou
 automação), a conta é 0. Vale para o agente com `personality.greet_first_reply = true`.
