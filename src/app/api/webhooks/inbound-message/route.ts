@@ -90,7 +90,7 @@ import { extractMediaAttachments } from "@/lib/ai/media-extractor";
 import { processMessageQueue } from "@/lib/queue/queue-processor";
 import { checkContactMatchesTargeting, normalizeTargeting } from "@/lib/queue/targeting";
 import { isWithinWorkingHours, nextWorkingHourStart } from "@/lib/queue/working-hours";
-import { classifyLastOutbound, extractAiSentTexts } from "@/lib/queue/human-takeover";
+import { classifyLastOutbound, extractAiSentTexts, saidaJaConhecida } from "@/lib/queue/human-takeover";
 import { NON_HUMAN_SOURCES } from "@/lib/ghl/message-sources";
 import { reportError } from "@/lib/admin-signals/report-error";
 import { conferirAssinaturaDoCrm } from "@/lib/webhooks/assinatura-crm";
@@ -405,7 +405,7 @@ export async function POST(request: NextRequest) {
         // Resolver o agente pelo conversation_state do contato
         const { data: existingStates } = await supabaseAdmin
           .from("conversation_state")
-          .select("agent_id")
+          .select("agent_id, ai_resumed_at")
           .eq("location_id", locationId)
           .eq("contact_id", contactId);
 
@@ -505,7 +505,35 @@ export async function POST(request: NextRequest) {
               .gte("updated_at", new Date(Date.now() - 5 * 60_000).toISOString());
             turnoDaIaEmAndamento = (emAndamento ?? 0) > 0;
           }
-          const isHumanMessage = isHuman && !aiSentRecently && !turnoDaIaEmAndamento;
+          // H151 (caso Ellen, 24/12/2026): o CRM avisa a mesma saída mais de uma vez,
+          // às vezes muito depois dos 90 s acima. Antes de pausar, confere se é
+          // mensagem que já conhecemos. A lista de 90 s não cresce: cheia, ela faria
+          // a cópia da confirmação automática (app, sem usuário) passar por gente.
+          let jaConhecida: ReturnType<typeof saidaJaConhecida> = null;
+          if (isHuman && !aiSentRecently && !turnoDaIaEmAndamento) {
+            const { data: enviosDaIa } = await supabaseAdmin
+              .from("execution_log")
+              .select("action_payload, created_at")
+              .eq("location_id", locationId)
+              .eq("contact_id", contactId)
+              .in("action_type", ["send_message", "send_error_message", "book_blocked_no_contact"])
+              .eq("success", true)
+              .order("created_at", { ascending: false })
+              .limit(30);
+            jaConhecida = saidaJaConhecida({
+              saida: {
+                id: (body.messageId || body.message_id) as string | undefined,
+                body: messageBody,
+                dateAdded: body.dateAdded as string | undefined,
+              },
+              enviosDaIa: enviosDaIa || [],
+              religadaEm: existingStates?.find((e) => e.agent_id === outboundAgent!.id)?.ai_resumed_at,
+            });
+            if (jaConhecida) {
+              console.log(`[Webhook:outbound] aviso repetido, não pausa (${jaConhecida}) | contact=${contactId} | status=${String(body.status)} | dateAdded=${String(body.dateAdded)}`);
+            }
+          }
+          const isHumanMessage = isHuman && !aiSentRecently && !turnoDaIaEmAndamento && !jaConhecida;
 
           console.log(`[Webhook:outbound] isHuman=${isHumanMessage} | autoPause=${autoPauseEnabled} | agent=${outboundAgent.id}`);
 

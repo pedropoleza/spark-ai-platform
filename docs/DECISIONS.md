@@ -2118,3 +2118,28 @@ automação), a conta é 0. Vale para o agente com `personality.greet_first_repl
 
 **Testes:** seção 10 de `scripts/test-h140-turno-completo.ts` (turno inteiro, produção e laboratório; no código anterior,
 11 falham), `scripts/test-h150-primeira-fala.ts` e as duas seções novas de `scripts/test-sanitizer.ts`.
+
+## H151 (2026-12-24): aviso atrasado de mensagem da própria IA não é "a equipe assumiu"
+
+**O que aconteceu.** A IA do Alves Cury marcou a reunião da Ellen e, 18 minutos depois, se pausou sozinha. O CRM avisa a
+mesma saída mais de uma vez (sent, delivered), e dois avisos da resposta da IA chegaram 19 min depois dela, com o "app +
+dono do lead" que todo envio pelo WhatsApp dessa conta tem. O webhook (F51) só comparava com os envios dos últimos 90 s:
+passado esse tempo, a mensagem da própria IA virava "a equipe escreveu". Em 45 dias, 52 pausas por esse caminho, todas
+nessa conta: 43 certas, 3 em contatos nossos de teste e 6 leads calados por engano.
+
+**Decisão.** Antes de pausar, o webhook pergunta se a mensagem já é conhecida (`saidaJaConhecida`, em
+`queue/human-takeover.ts`):
+
+- **É da IA** quando o id está entre os últimos 30 envios registrados. Sem id no registro (2ª bolha de um follow-up, cópia
+  que o SMS da conta faz no WhatsApp), vale o texto, só contra envio registrado em volta da hora em que a mensagem entrou
+  no CRM. A hora do aviso não conta: quem copia o texto da IA mais tarde continua pausando.
+- **É de antes de alguém religar a IA** (GU-6): o aviso atrasado da equipe não desfaz a escolha. O F52 já fazia assim.
+- **Na dúvida, pausa,** como antes: registro fora do ar, aviso sem id e sem data, áudio da equipe.
+- **A lista de 90 s não cresceu.** Seria o conserto mais curto, e errado: com ela cheia, a cópia da confirmação automática
+  (app, sem usuário) passaria por gente e a IA se pausaria logo depois de agendar.
+- **Custo:** uma leitura a mais, só quando ia pausar.
+
+**Fica de fora:** a mesma cópia da confirmação automática ainda conta como resposta de gente no `should-respond` (até 60
+min de silêncio depois de agendar). Consertar faz a IA falar mais depois do agendamento, e isso pede teste próprio.
+
+**Testes:** `scripts/test-h151-eco-atrasado.ts` (32, com os avisos reais da Ellen; no código anterior, 5 falham).
