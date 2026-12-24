@@ -4,6 +4,14 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-24] A IA não se pausa mais por causa de um aviso atrasado (H151)
+
+### Fixed
+- **O CRM às vezes repete, minutos depois, o aviso de uma mensagem que a própria IA mandou**, e ela lia como "a equipe
+  assumiu" e parava de atender aquele lead. Agora confere o registro dos próprios envios antes de pausar. Mensagem de
+  gente continua pausando, inclusive quando o aviso atrasa.
+- Quem religou a IA à mão não vê mais ela ser pausada de novo por uma mensagem de antes de religar.
+
 ## [2026-12-23] As IAs não ficam mais surdas por causa do nosso limite (H149)
 
 ### Fixed

@@ -385,6 +385,45 @@ export function pareceEcoDoEnvio(args: {
   return true;
 }
 
+/** O envio só é registrado depois de todas as bolhas, e a função dura no máximo 60 s. */
+export const REGISTRO_DEPOIS_DA_MENSAGEM_MS = 120_000;
+
+/**
+ * H151 (caso Ellen, Alves Cury, 24/12/2026): o aviso de saída fala de uma mensagem
+ * que já conhecemos, e por isso não diz nada sobre quem conduz a conversa agora?
+ *
+ * O CRM avisa a mesma saída a cada status (sent, delivered), e às vezes com muito
+ * atraso: dois avisos da resposta da IA à Ellen chegaram 19 min depois dela, com o
+ * "app + dono do lead" de sempre. O webhook (F51) só comparava com os envios dos
+ * últimos 90 s, leu a mensagem da própria IA como "a equipe assumiu" e pausou a
+ * conversa. Em 45 dias foram 6 leads da conta, no meio de 43 pausas certas.
+ *
+ * - "envio_da_ia": o id está no registro da IA. Sem id lá (2ª bolha de um follow-up,
+ *   cópia que o SMS da conta faz no WhatsApp), vale o texto, mas só contra envio
+ *   registrado em volta da hora em que a MENSAGEM entrou no CRM (`dateAdded`, nunca
+ *   a hora do aviso): quem repete o texto da IA mais tarde continua sendo gente.
+ * - "antes_de_religar": alguém religou a IA depois dessa mensagem (GU-6), e o aviso
+ *   atrasado dela não desfaz a escolha. É a mesma regra do F52.
+ */
+export function saidaJaConhecida(args: {
+  saida: { id?: string | null; body?: string | null; dateAdded?: string | null };
+  enviosDaIa: Array<{ action_payload: unknown; created_at?: string | null }>;
+  /** `ai_resumed_at` da conversa (null = nunca religada à mão). */
+  religadaEm?: string | null;
+}): "envio_da_ia" | "antes_de_religar" | null {
+  const { saida, enviosDaIa, religadaEm } = args;
+  if (saida.id && extractAiSentIds(enviosDaIa).includes(String(saida.id))) return "envio_da_ia";
+  const entrouEm = Date.parse(String(saida.dateAdded));
+  if (Number.isNaN(entrouEm)) return null;
+  const emVolta = enviosDaIa.filter((e) => {
+    const depois = Date.parse(String(e.created_at)) - entrouEm;
+    return depois >= -JANELA_ESPELHO_MS && depois <= REGISTRO_DEPOIS_DA_MENSAGEM_MS;
+  });
+  if (isAiEcho(saida.body || "", extractAiSentTexts(emVolta))) return "envio_da_ia";
+  if (religadaEm && entrouEm <= Date.parse(religadaEm)) return "antes_de_religar";
+  return null;
+}
+
 /**
  * Modo "equipe falou, a IA não entra" (`agent_configs.skip_if_team_contacted`,
  * opt-in por agente): existe QUALQUER contato da equipe no histórico visível?
