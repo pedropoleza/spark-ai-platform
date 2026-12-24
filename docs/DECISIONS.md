@@ -2087,3 +2087,33 @@ sem assinatura válida segue no limite de sempre.
 
 **Testes:** `scripts/test-h149-webhook-assinado.ts` (62; no código anterior, 31 falham). Como medir a taxa e religar a
 entrega: RUNBOOK, "IA de lead surda".
+
+## H150 (2026-12-24): a IA se apresenta na primeira resposta, por agente
+
+**O que aconteceu.** O campo "Como cumprimenta (a primeira fala)" do painel nunca foi usado com lead de verdade. O
+histórico do CRM já traz a mensagem que o lead acabou de mandar, então a primeira resposta era contada como "TURNO 2":
+o modelo lia "VOCÊ JÁ SE APRESENTOU" e o corte de saudação ainda tirava o começo se ele insistisse. No laboratório a
+mensagem atual ficava fora da conta, e o dono testava uma apresentação que o lead não recebia. Era o limite conhecido
+de `scripts/apply-bianca-abertura-v2.ts` (01/10), e o que o dono da Vergus via como "não funciona" (23/12).
+
+**Decisão.** `turnosAntesDaResposta` (`ai/turnos-anteriores.ts`): sem nenhuma fala nossa no histórico (IA, equipe ou
+automação), a conta é 0. Vale para o agente com `personality.greet_first_reply = true`.
+
+- **Por agente, desligado para quem já existe.** Em 28 conversas abertas pela IA, 4 tinham uma automação que cumprimenta
+  nos mesmos 3 minutos, 3 delas da Jussara e com o mesmo texto: ligar para todos faria o lead ler duas apresentações.
+  Agente novo nasce ligado, nos três lugares em que se cria agente.
+- **Quem se beneficia hoje,** na amostra de 96 primeiras respostas desde 20/11: Bruna 11 de 22, Bia 6 de 17, Sofia 5 de
+  8, Jussara 4 de 22, Bruno 1 de 10. Nas outras, uma automação ou a equipe já tinha falado antes, e nada muda.
+- **O laboratório conta igual à produção.** Agente sem a opção deixa de se apresentar no teste também: é o que o lead lê.
+- **A opção não está no painel,** como `max_bubbles` e `date_format`; o Salvar preserva.
+
+**Dois defeitos do corte de saudação, para todos os agentes:**
+
+- **Pedaço de apresentação.** "Olá, Marta! Eu sou a Laura, da Vergus Finance." virava "Da Vergus Finance.". A bolha que
+  só se apresenta agora sai inteira quando há outra com assunto, e fica inteira quando é a única.
+- **Emoji partido.** Sem a flag `u`, a lista de emojis de cumprimento virava lista de metades: "🎄 Feliz Natal!" chegou
+  com um caractere quebrado (19/12, 1 pessoa em 60 dias), e o registro do envio se perdeu, porque o banco recusa meio emoji.
+- **Medido nas 23.187 falas da IA já registradas:** 31 mudam, todas por um desses dois motivos.
+
+**Testes:** seção 10 de `scripts/test-h140-turno-completo.ts` (turno inteiro, produção e laboratório; no código anterior,
+11 falham), `scripts/test-h150-primeira-fala.ts` e as duas seções novas de `scripts/test-sanitizer.ts`.

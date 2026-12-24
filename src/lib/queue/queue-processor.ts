@@ -33,6 +33,7 @@ import {
   avisarEquipeDaRemarcacao,
 } from "@/lib/queue/remarcacao-io";
 import { evaluateLeadSilence } from "@/lib/ai/lead-silence";
+import { turnosAntesDaResposta } from "@/lib/ai/turnos-anteriores";
 import { resolveForbiddenTerms } from "@/lib/ai/outbound-sanitizer";
 import { transcribeAudioFromUrlVerbose } from "@/lib/ai/audio-transcriber";
 import { slotWindowDays } from "@/lib/queue/slot-window";
@@ -2216,6 +2217,8 @@ async function processGroup(
   // Ganhos: modelo entende turn boundaries, menos tokens (sem "LEAD:/AGENTE:"),
   // e cache hit melhor — cada turn anterior é byte-exact estável.
   let conversationTurns: ConversationTurn[] = [];
+  // H150: lido na hora de cada uso, porque o histórico pode ser reconstruído do banco no caminho (F59).
+  const turnosAntes = () => turnosAntesDaResposta(conversationTurns, (config as { personality?: unknown }).personality);
   if (messagesSettled.status === "fulfilled" && messagesSettled.value) {
     const messages = messagesSettled.value.messages?.messages || [];
 
@@ -3059,7 +3062,7 @@ async function processGroup(
       : null,
     feedback: feedbackData as { rating: "positive" | "negative"; ai_message: string; suggestion?: string }[] || [],
     knowledgeBase: knowledgeBase.length > 0 ? knowledgeBase : undefined,
-    priorTurnCount: conversationTurns.length,
+    priorTurnCount: turnosAntes(),
     // F37: passa lead history pro prompt-builder injetar buildLeadHistorySection.
     // Só injeta se a memória do lead está ON — o handoff pode ter carregado o
     // leadHistory só pro gate, e isso não deve poluir o prompt. Review 2026-06-05.
@@ -3171,7 +3174,7 @@ async function processGroup(
     model: config.ai_model || "claude-sonnet-4-6",
     images: imageInputs.length > 0 ? imageInputs : undefined,
     responseSchema,
-    priorTurnCount: conversationTurns.length,
+    priorTurnCount: turnosAntes(),
     // Redução de custo (2026-07): 1h no prefixo estável só no modo otimizado
     // (queue é sempre inbound). Flag OFF = undefined = 5m default de hoje.
     cacheTtl: cacheOptimized ? "1h" : undefined,
@@ -3203,7 +3206,7 @@ async function processGroup(
       model: config.ai_model || "claude-sonnet-4-6",
       images: imageInputs.length > 0 ? imageInputs : undefined,
       responseSchema,
-      priorTurnCount: conversationTurns.length,
+      priorTurnCount: turnosAntes(),
       cacheTtl: cacheOptimized ? "1h" : undefined,
     });
     if (retry.success && retry.response && !retry.parse_failed) {
@@ -3258,7 +3261,7 @@ async function processGroup(
           model: config.ai_model || "claude-sonnet-4-6",
           images: imageInputs.length > 0 ? imageInputs : undefined,
           responseSchema,
-          priorTurnCount: conversationTurns.length,
+          priorTurnCount: turnosAntes(),
           cacheTtl: cacheOptimized ? "1h" : undefined,
         });
         const retryBolhas =
@@ -3351,7 +3354,7 @@ async function processGroup(
           model: config.ai_model || "claude-sonnet-4-6",
           images: imageInputs.length > 0 ? imageInputs : undefined,
           responseSchema,
-          priorTurnCount: conversationTurns.length,
+          priorTurnCount: turnosAntes(),
           cacheTtl: cacheOptimized ? "1h" : undefined,
         });
         return r.success && r.response && !r.parse_failed ? r.response : null;
@@ -3520,7 +3523,7 @@ async function processGroup(
     shouldSendMessage: aiResult.response.should_send_message,
     message: aiResult.response.message,
     inboundText: group.aggregatedBody || "",
-    priorTurnCount: conversationTurns.length,
+    priorTurnCount: turnosAntes(),
     allowSilence: (config as { allow_silent_turns?: boolean }).allow_silent_turns === true,
   });
 

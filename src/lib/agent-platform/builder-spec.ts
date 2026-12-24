@@ -371,6 +371,7 @@ export function specToConfig(spec: AgentSpec, allowedModuleKeys: string[]): {
       farewell_style: spec.personality?.farewell_style || "",
       language: "pt-BR",
       persona_description: spec.personality?.persona_description || spec.purpose_summary || "",
+      greet_first_reply: true, // H150
     },
     tone_creativity: clamp(spec.behavior.tone.creativity),
     tone_formality: clamp(spec.behavior.tone.formality),

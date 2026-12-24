@@ -4,6 +4,18 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-24] A IA se apresenta na primeira resposta (H150)
+
+### Added
+- **`personality.greet_first_reply`**: com a opção ligada, a primeira resposta usa o "Como cumprimenta" do painel. Se a
+  equipe ou uma automação já falou antes, a IA segue sem se apresentar. Agente que já existe continua como está; agente
+  novo nasce com ela ligada.
+
+### Fixed
+- O laboratório mostrava uma apresentação que o lead não recebia. Agora conta as falas como a produção.
+- A apresentação cortada não deixa mais um pedaço solto ("Da Vergus Finance.").
+- Mensagem que começa com emoji fora da lista de cumprimento (🎄, 📅, 👇) não sai mais com o emoji partido.
+
 ## [2026-12-23] As IAs não ficam mais surdas por causa do nosso limite (H149)
 
 ### Fixed

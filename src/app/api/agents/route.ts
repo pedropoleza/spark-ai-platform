@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getSession } from "@/lib/auth/sso";
 import { createServerClient } from "@/lib/supabase/server";
-import { DEFAULT_SALES_DATA_FIELDS, DEFAULT_RECRUITMENT_DATA_FIELDS } from "@/types/agent";
+import { DEFAULT_PERSONALITY, DEFAULT_SALES_DATA_FIELDS, DEFAULT_RECRUITMENT_DATA_FIELDS } from "@/types/agent";
 import { createAgentSchema, validateBody } from "@/lib/utils/validation";
 import { errorResponse, unauthorized } from "@/lib/utils/api";
 import { checkAgentEntitlement } from "@/lib/agent-platform/entitlements";
@@ -81,6 +81,7 @@ export async function POST(request: Request) {
 
   const defaultConfigPayload: Record<string, unknown> = {
     agent_id: agent.id,
+    personality: DEFAULT_PERSONALITY,
     data_fields: defaultDataFields,
   };
 

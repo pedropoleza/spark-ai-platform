@@ -12,11 +12,30 @@
  * - Travessão e reticências longas são removidos SEMPRE (todo turno).
  */
 
-// Emojis de cumprimento/entusiasmo listados literalmente (sem flag /u).
+// Emojis de cumprimento/entusiasmo.
 const GREETING_EMOJI_CHARSET = "😀😁😂😃😄😅😆😇😈😉😊😋😌😍😎😏😐😑😒😓😔😕😖😗😘😙😚😛😜😝😞😟😠😡😢😣😤😥😦😧😨😩😪😫😬😭😮😯😰😱😲😳😴😵😶😷🙂🙃🙄🙅🙆🙇🙈🙉🙊🙋🙌🙍🙎🙏👋✨🎉❤💙💚💛💜🧡🤍🤎🖤";
+// H150: a flag "u" é obrigatória com esta lista. Sem ela o regex vê cada emoji como duas metades, e
+// a 1ª metade do 🎄 é a mesma do 🎉: "🎄 Feliz Natal!" chegava "\uFFFD Feliz Natal!" (cliente, 19/12),
+// e o registro do envio se perdia, porque o banco recusa meio emoji.
+const GREETING_EMOJI = `(?:[${GREETING_EMOJI_CHARSET}][\\u{1F3FB}-\\u{1F3FF}]?\\uFE0F?)`;
 
-// Patterns principais — executados em loop até nada mais casar.
-const GREETING_PATTERNS: RegExp[] = [
+// H150: a frase em que a IA se apresenta, inteira: "Aqui é a Bruna, do time da Alves Cury.",
+// "Eu sou a Laura, assistente virtual de recrutamento da Vergus Finance." Exige nome com
+// maiúscula ("Sou sim!" não é nome) e o fim da frase ("Sou a Laura, posso te ajudar?" não casa).
+// Cada pedaço vai até a vírgula, e entre dois pedaços a vírgula é obrigatória: sem isso, uma frase
+// longa cheia de "de" teria caminhos demais para o regex.
+const NOME = String.raw`\p{Lu}[\p{L}'’]{1,25}(?:\s+\p{Lu}[\p{L}'’]{1,25}){0,3}`;
+const ATE_A_VIRGULA = String.raw`(?:(?!\s(?:e|que|pra|para)\s)(?:[^.!?,\n]|\.(?=\S)))*`;
+const CARGO = String.raw`(?:(?:[ao]|uma?|sua|seu)\s+)?(?:[Aa]ssistente|[Aa]tendente|[Cc]onsultora?|[Cc]orretora?|[Aa]gente|[Ee]specialista|[Rr]ecrutadora?|[Ss]ecretári[ao]|[Rr]esponsável)(?!\p{L})`;
+const QUEM = String.raw`(?:d[aeo]s?\s|${CARGO})${ATE_A_VIRGULA}`;
+const SE_APRESENTA = new RegExp(
+  String.raw`^\s*(?:[Aa]qui\s+é\s+[ao]\s+|(?:[Ee]u\s+)?[Ss]ou\s+(?:[ao]\s+)?|[Mm]eu\s+nome\s+é\s+|[Mm]e\s+chamo\s+)${NOME}` +
+  String.raw`(?:\s*,?\s*${QUEM})?(?:\s*,\s*${QUEM})*\s*(?:[.!]+(?=\s|$)\s*|\n\s*|$)`,
+  "u",
+);
+
+// Cumprimentos: a parte da abertura que não diz quem está falando.
+const CUMPRIMENTOS: RegExp[] = [
   // [P1] Saudações clássicas PT
   /^[\s]*(oi+|olá+|ola+|hei+|ei+|eae+|e\s*aí+|e\s*ai+|opa+|alo+|aloha+)(?=[\s!.,?]|$)[\s!.,?]*/i,
 
@@ -35,7 +54,15 @@ const GREETING_PATTERNS: RegExp[] = [
   /^[\s]*(que\s+bom\s+(te\s+(ver|conhecer|ouvir)|falar\s+com\s+voc[eê]))[?!,. ]*/i,
 
   // [P5] Emojis isolados no começo
-  new RegExp("^[\\s]*[" + GREETING_EMOJI_CHARSET + "]+[\\s!.,]*"),
+  new RegExp(`^\\s*${GREETING_EMOJI}+[\\s!.,]*`, "u"),
+];
+
+// Patterns principais: executados em loop até nada mais casar.
+const GREETING_PATTERNS: RegExp[] = [
+  ...CUMPRIMENTOS,
+
+  // [P6] A frase da apresentação inteira, com empresa e cargo (H150)
+  SE_APRESENTA,
 
   // [P6a] Apresentação pessoal COM nome: "Sou Victor", "Aqui é o Victor", "Meu nome é João"
   /^[\s]*(aqui\s+é\s+(o\s+|a\s+)?|sou\s+(o\s+|a\s+)?|eu\s+sou\s+(o\s+|a\s+)?|meu\s+nome\s+é\s+|me\s+chamo\s+)[A-ZÀ-Ý][a-záéíóúâêîôûãõç]{1,20}(\s+[A-ZÀ-Ý][a-záéíóúâêîôûãõç]{1,20})?[?!,. ]*/i,
@@ -91,7 +118,7 @@ export function stripLeadingGreetings(msg: string): string {
 
   // Cleanup: pontuação solta e emojis órfãos no começo
   result = result.replace(/^[\s,.!?;:]+/, "").trim();
-  const emojiLeadRe = new RegExp("^[" + GREETING_EMOJI_CHARSET + "]+[\\s,.!?;:]*");
+  const emojiLeadRe = new RegExp(`^${GREETING_EMOJI}+[\\s,.!?;:]*`, "u");
   result = result.replace(emojiLeadRe, "").trim();
 
   // Capitalizar primeira letra se virou minúscula após stripping. Nunca num link:
@@ -103,6 +130,25 @@ export function stripLeadingGreetings(msg: string): string {
 
   // Salvaguarda: se sobrou pouco útil, volta ao original (nunca deixa muda)
   return result.length >= 3 ? result : msg;
+}
+
+/**
+ * H150: a bolha é só cumprimento e apresentação? Cortar o começo de "Olá, Marta! Eu sou a Laura, da
+ * Vergus Finance." deixava um pedaço que não é frase: o candidato lia "Da Vergus Finance.".
+ */
+function abertura(msg: string): { apresentou: boolean; temAssunto: boolean } {
+  let resto = msg, apresentou = false;
+  for (let i = 0; i < 10; i++) {
+    const antes = resto;
+    for (const p of CUMPRIMENTOS) resto = resto.replace(p, "");
+    if (resto !== antes) resto = resto.replace(VOCATIVE_PATTERN, "");
+    if (SE_APRESENTA.test(resto)) {
+      apresentou = true;
+      resto = resto.replace(SE_APRESENTA, "");
+    }
+    if (resto === antes) break;
+  }
+  return { apresentou, temAssunto: /[\p{L}\p{N}]/u.test(resto) };
 }
 
 /**
@@ -137,21 +183,22 @@ export function sanitizeAgentMessage(
   priorTurnCount: number | undefined,
   opts: { manterApresentacao?: boolean } = {},
 ): string | string[] {
+  // H119 (Alves Cury, laboratório 04/11 e NEG-15 da revisão): quando o lead
+  // pergunta se é robô ou quem está falando, a resposta CERTA é se apresentar
+  // ("aqui é a Bruna, do time da Alves Cury, pode ficar tranquila"). Cortar a
+  // apresentação nesse turno deixava um fragmento: "Alves Cury, pode ficar tranquilo".
+  const corta = !!priorTurnCount && priorTurnCount > 0 && !opts.manterApresentacao;
+  // H150: a bolha que só se apresenta sai inteira quando há outra com assunto. Sozinha, fica inteira.
+  const soAbertura = (s: string) => { const a = abertura(stripDashes(s)); return a.apresentou && !a.temAssunto; };
   const applyBoth = (s: string): string => {
-    let out = stripDashes(s);
-    // H119 (Alves Cury, laboratório 04/11 e NEG-15 da revisão): quando o lead
-    // pergunta se é robô ou quem está falando, a resposta CERTA é se apresentar
-    // ("aqui é a Bruna, do time da Alves Cury, pode ficar tranquila"). Cortar a
-    // apresentação nesse turno deixava um fragmento: "Alves Cury, pode ficar tranquilo".
-    if (priorTurnCount && priorTurnCount > 0 && !opts.manterApresentacao) {
-      out = stripLeadingGreetings(out);
-    }
-    return out;
+    const out = stripDashes(s);
+    return corta && !soAbertura(s) ? stripLeadingGreetings(out) : out;
   };
 
   if (Array.isArray(message)) {
     if (message.length === 0) return message;
-    const sanitized = message.map(applyBoth);
+    const haAssunto = corta && message.some((b) => abertura(stripDashes(b)).temAssunto);
+    const sanitized = (haAssunto ? message.filter((b) => !soAbertura(b)) : message).map(applyBoth);
     if (sanitized[0].length < 3 && sanitized.length > 1) return sanitized.slice(1);
     return sanitized;
   }

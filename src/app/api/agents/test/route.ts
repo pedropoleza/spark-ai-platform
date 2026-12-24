@@ -20,6 +20,7 @@ import type { ConversationTurn } from "@/lib/ai/openai-client";
 import { withRetry } from "@/lib/utils/retry";
 import { executeActions } from "@/lib/ai/action-executor";
 import { evaluateLeadSilence, stripSilenceMarker } from "@/lib/ai/lead-silence";
+import { turnosAntesDaResposta } from "@/lib/ai/turnos-anteriores";
 import { resolveForbiddenTerms } from "@/lib/ai/outbound-sanitizer";
 import { isChatMessageType } from "@/lib/ghl/message-sources";
 import { lerTokenMarina } from "@/lib/marina-lab/auth";
@@ -275,7 +276,7 @@ export async function POST(request: NextRequest) {
     messages: { messages: { direction: string; body?: string; dateAdded: string; messageType?: string }[] };
   };
 
-  const [slotsSettled, contactSettled, convStateResult, ghlMessagesCountSettled] = await Promise.allSettled([
+  const [slotsSettled, contactSettled, convStateResult, ghlTurnsSettled] = await Promise.allSettled([
     shouldFetchSlots
       ? // F43 (Pedro 2026-06-02): deadline duro de 10s na busca de slots. O
         // test chat é SÍNCRONO (rep encara "digitando…") — não pode travar 2min
@@ -307,7 +308,7 @@ export async function POST(request: NextRequest) {
           .eq("contact_id", sessionContactId)
           .maybeSingle()
       : Promise.resolve<{ data: { collected_data?: Record<string, string>; conversation_id?: string } | null } | null>(null),
-    // Fetch histórico real do GHL só para CONTAR turnos (não entra no prompt).
+    // Fetch histórico real do GHL só para saber QUEM já falou (não entra no prompt).
     // Só roda se tiver contact_id — pra teste sem contato real, skipa.
     sessionContactId
       ? (async () => {
@@ -317,7 +318,7 @@ export async function POST(request: NextRequest) {
               { locationId: session.locationId, contactId: sessionContactId },
             );
             const convId = searchResult.conversations?.[0]?.id;
-            if (!convId) return 0;
+            if (!convId) return [];
             const msgs = await ghlClient.get<GhlMessagesResp>(
               `/conversations/${convId}/messages`,
               { locationId: session.locationId },
@@ -326,12 +327,13 @@ export async function POST(request: NextRequest) {
               // Paridade com prod (fix 2026-07-28): atividade do CRM/ligação fora.
               .filter((m) => isChatMessageType(m.messageType))
               .filter((m) => m.messageType === "TYPE_CUSTOM_SMS" || m.body)
-              .length;
+              .map((m) => ({ role: m.direction === "inbound" ? "user" : "assistant" }))
+              .slice(0, 30);
           } catch {
-            return 0;
+            return [];
           }
         })()
-      : Promise.resolve(0),
+      : Promise.resolve([]),
   ]);
 
   // Processar slots
@@ -457,10 +459,14 @@ export async function POST(request: NextRequest) {
   // priorTurnCount alinhado com prod: conta tanto turnos da sessão de teste
   // QUANTO histórico real do lead no GHL. Se o lead já conversou 20x no
   // WhatsApp, a IA no teste trata como continuação (não se apresenta de novo).
-  const ghlRealTurnCount = ghlMessagesCountSettled.status === "fulfilled"
-    ? Math.min(30, ghlMessagesCountSettled.value)
-    : 0;
-  const effectivePriorTurnCount = Math.max(conversationTurns.length, ghlRealTurnCount);
+  // H150: em prod o histórico já traz a mensagem que o lead acabou de mandar; aqui ela entra
+  // na conta também. Sem isso o teste mostrava uma apresentação que o lead não recebia.
+  const personalidade = (config as { personality?: unknown }).personality;
+  const ghlRealTurns = ghlTurnsSettled.status === "fulfilled" ? ghlTurnsSettled.value : [];
+  const effectivePriorTurnCount = Math.max(
+    turnosAntesDaResposta([...conversationTurns, { role: "user" }], personalidade),
+    turnosAntesDaResposta(ghlRealTurns, personalidade),
+  );
 
   // H111 (2026-11-03): paridade com o queue-processor. Sem o histórico do lead,
   // o teste não via as etiquetas do contato, e a regra "só agenda com a etiqueta
