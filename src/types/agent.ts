@@ -186,7 +186,19 @@ export interface AgentPersonality {
   persona_description: string;     // Descricao livre da personalidade
   max_bubbles?: number;            // H119: teto de bolhas por resposta (ex.: 2 na Alves Cury)
   date_format?: "br" | "us";       // H134: "us" = mês/dia e "hoje"/"amanhã" na saída (Alves Cury)
+  greet_first_reply?: boolean;     // H150: usa greeting_style na 1ª resposta (ver turnos-anteriores.ts)
 }
+
+/** Agente novo: a personality do DEFAULT da coluna (migração 00015), já cumprimentando na 1ª resposta (H150). */
+export const DEFAULT_PERSONALITY: AgentPersonality = {
+  name: "Assistente",
+  identity_mode: "assistant",
+  greeting_style: "Oi {name}!",
+  farewell_style: "Qualquer duvida, estou por aqui!",
+  language: "pt-BR",
+  persona_description: "",
+  greet_first_reply: true,
+};
 
 export interface AgentConfig {
   id: string;

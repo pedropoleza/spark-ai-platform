@@ -50,6 +50,7 @@ async function main() {
   let passos: Passo[] = [], aoModelo: string[] = [], respostas: Linha[] = [];
   let corpo = "", claimou = false, reunioes: Linha[] = [];
   let putDoFuso: "ok" | "falha" | "mudo" = "ok";
+  let conversasDoContato: Linha[] = [];
 
   const proto = GHLClient.prototype as unknown as Record<string, (p: string, b?: Linha) => Promise<unknown>>;
   proto.get = async (p, b) => {
@@ -60,7 +61,7 @@ async function main() {
       return Object.fromEntries(Object.entries(livres).map(([d, v]) => [d, { slots: v.slots.filter(dentro) }]).filter(([, v]) => (v as { slots: string[] }).slots.length > 0));
     }
     if (/\/conversations\/[^/]+\/messages/.test(p)) return { messages: { messages: historico } };
-    if (p.startsWith("/conversations/search")) return { conversations: [] };
+    if (p.startsWith("/conversations/search")) return { conversations: conversasDoContato };
     if (p.endsWith("/appointments")) return { events: reunioes };
     return {};
   };
@@ -450,6 +451,41 @@ async function main() {
     const r2 = (await noLab("sábado", undefined, falas.map((f) => ({ message: [f] })))).r;
     t("  e no laboratório igual", aoModelo.length === 2 && r2.response?.message?.join("|") === saida, { chamadas: aoModelo.length, r: r2 });
   }
+
+  console.log("\n10) H150: a IA se apresenta na primeira resposta");
+  const OI = "Olá, Ana! Eu sou a Bruna, da Alves Cury.", PEDE_ESTADO = "Em qual estado você mora?";
+  const SAUDACAO = "Olá! Eu sou a Bruna, da Alves Cury.";
+  const comOpcao = (greet_first_reply?: boolean): Linha => ({ ...LIGADO, personality: { ...(base.personality as Linha), greeting_style: SAUDACAO, ...(greet_first_reply === undefined ? {} : { greet_first_reply }) } });
+  const estado = (prompt: string) => (prompt.includes("ESTADO: PRIMEIRA mensagem da conversa") && prompt.includes(`"${SAUDACAO}"`) ? "primeira" : prompt.includes("VOCÊ JÁ SE APRESENTOU") ? "já se apresentou" : "?");
+  const falaDele = (texto: string, em: string) => disse(em, texto);
+  const aberturas: Array<[string, Linha, () => void, "primeira" | "já se apresentou", string]> = [
+    ["o lead escreveu e ninguém respondeu ainda", comOpcao(true), () => {}, "primeira", `${OI}|${PEDE_ESTADO}`],
+    ["escreveu três vezes sem resposta", comOpcao(true), () => { falaDele("Olá! Preenchi seu formulário", "2026-12-16T09:00:00-05:00"); falaDele("oi?", "2026-12-16T18:00:00-05:00"); }, "primeira", `${OI}|${PEDE_ESTADO}`],
+    ["a automação já deu as boas-vindas: não cumprimenta de novo", comOpcao(true), () => saiu("2026-12-17T13:59:00-05:00", "Oiê 😊 Aqui é a Bruna!"), "já se apresentou", PEDE_ESTADO],
+    ["segunda resposta da conversa", comOpcao(true), () => { falaDele("oi", "2026-12-17T14:00:00-05:00"); saiu("2026-12-17T14:01:00-05:00", OI); }, "já se apresentou", PEDE_ESTADO],
+    ["agente sem a opção: igual a antes", comOpcao(), () => {}, "já se apresentou", PEDE_ESTADO],
+    ["agente com a opção desligada", comOpcao(false), () => {}, "já se apresentou", PEDE_ESTADO],
+  ];
+  for (const [nome, config, antes, quer, saida] of aberturas) {
+    novo({ contato: { name: "Ana Souza" } }); antes();
+    const m1 = await turno("2026-12-17T14:10:00-05:00", "Olá! Tenho interesse", { message: [OI, PEDE_ESTADO] }, { config });
+    t(`${nome}: o modelo lê "${quer}"`, estado(m1.prompt) === quer, { leu: estado(m1.prompt), bloco: m1.prompt.match(/ESTADO:[\s\S]{0,260}/)?.[0], erros: m1.erros });
+    t("  e o lead recebe a mensagem certa, sem pedaço", m1.enviadas.join("|") === saida, m1.enviadas);
+    novo({ contato: { name: "Ana Souza" } }); antes();
+    const m2 = await noLab("Olá! Tenho interesse", undefined, [{ message: [OI, PEDE_ESTADO] }]);
+    t("  e no laboratório igual", estado(m2.prompt) === quer && m2.r.response?.message?.join("|") === saida, { leu: estado(m2.prompt), r: m2.r, erros: m2.erros });
+  }
+  // O laboratório ligado a um contato de verdade olha a conversa dele: só o que NÓS mandamos conta.
+  conversasDoContato = [{ id: "conv-1" }];
+  cfg = { ...base, ...comOpcao(true) };
+  novo(); entra("inbound", "oi", Date.now() - 86_400_000); entra("inbound", "alguém aí?", Date.now() - 80_000_000);
+  t("contato que escreveu e nunca foi respondido: o laboratório se apresenta", estado((await noLab("Tenho interesse")).prompt) === "primeira");
+  novo(); entra("inbound", "oi", Date.now() - 86_400_000); entra("outbound", "Oi, Ana! Aqui é a Bruna.", Date.now() - 80_000_000);
+  t("contato que já recebeu mensagem nossa: não", estado((await noLab("Tenho interesse")).prompt) === "já se apresentou");
+  conversasDoContato = [];
+  // Quem cria agente novo já nasce com a opção, nos três lugares.
+  for (const arq of ["src/app/api/agents/route.ts", "src/app/api/agent-platform/agents/route.ts"]) t(`agente novo nasce se apresentando: ${arq}`, readFileSync(arq, "utf-8").includes("personality: DEFAULT_PERSONALITY"));
+  t("e o do assistente de criação", readFileSync("src/lib/agent-platform/builder-spec.ts", "utf-8").includes("greet_first_reply: true"));
 
   console.log(`\n${ok} ok · ${fail} falhas`);
   process.exit(fail > 0 ? 1 : 0);

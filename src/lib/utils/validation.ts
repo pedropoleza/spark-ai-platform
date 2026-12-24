@@ -166,6 +166,8 @@ const personalitySchema = z.object({
   max_bubbles: z.number().int().min(1).max(5).optional(),
   // H134: data mês/dia para lead nos EUA (sem campo no painel; o Salvar preserva).
   date_format: z.enum(["br", "us"]).optional(),
+  // H150: cumprimenta na 1ª resposta (sem campo no painel; o Salvar preserva).
+  greet_first_reply: z.boolean().optional(),
 });
 
 /**

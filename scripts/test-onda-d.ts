@@ -119,7 +119,7 @@ check(
 check(
   "queue-processor passa sentIds no F52",
   read("src/lib/queue/queue-processor.ts").includes("enviosDaIa: aiSends || []") &&
-    /classifyLastOutbound\(\{ lastOutbound: saida, aiTexts: textos, sentIds: ids \}\)/.test(read("src/lib/queue/human-takeover.ts")),
+    /classifyLastOutbound\(\{\s*lastOutbound: saida,\s*aiTexts: textos,\s*sentIds: ids,/.test(read("src/lib/queue/human-takeover.ts")),
 );
 check("D1a: sweepNotifyBlockedOwners existe", read("src/lib/billing/wallet-block.ts").includes("export async function sweepNotifyBlockedOwners"));
 check("D1a: cron billing-retry chama o sweep", read("src/app/api/cron/billing-retry/route.ts").includes("sweepNotifyBlockedOwners()"));

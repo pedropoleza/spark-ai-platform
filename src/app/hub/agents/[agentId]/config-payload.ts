@@ -89,6 +89,8 @@ export interface Editable {
   pers_max_bubbles: number | null;
   /** H134: formato de data (fora do painel; preservado no Salvar). */
   pers_date_format: "us" | null;
+  /** H150: cumprimenta na 1ª resposta (fora do painel; preservado no Salvar). */
+  pers_greet_first_reply: boolean | null;
   pers_farewell: string;
   pers_language: string;
   tone_creativity: number; tone_formality: number; tone_naturalness: number; tone_aggressiveness: number;
@@ -154,6 +156,7 @@ export function makeSeed(c: Record<string, any>): Editable {
     pers_greeting: str(p.greeting_style),
     pers_max_bubbles: typeof p.max_bubbles === "number" ? p.max_bubbles : null,
     pers_date_format: p.date_format === "us" ? "us" : null,
+    pers_greet_first_reply: typeof p.greet_first_reply === "boolean" ? p.greet_first_reply : null,
     pers_farewell: str(p.farewell_style),
     pers_language: str(p.language) || "pt-BR",
     tone_creativity: num(c.tone_creativity, 60),
@@ -261,7 +264,7 @@ export function buildConfigPayload(e: Editable, enabled: Set<string>) {
   const cleanDeact = e.deactivation_rules.filter((d) => d.tag || d.field_key);
   const cleanAutos = e.automations.filter((a) => a.actions.length > 0);
   return {
-    personality: { name: e.identity_name, identity_mode: e.identity_mode, greeting_style: e.pers_greeting, farewell_style: e.pers_farewell, language: e.pers_language || "pt-BR", persona_description: e.persona_description, ...(e.pers_max_bubbles ? { max_bubbles: e.pers_max_bubbles } : {}), ...(e.pers_date_format === "us" ? { date_format: "us" as const } : {}) },
+    personality: { name: e.identity_name, identity_mode: e.identity_mode, greeting_style: e.pers_greeting, farewell_style: e.pers_farewell, language: e.pers_language || "pt-BR", persona_description: e.persona_description, ...(e.pers_max_bubbles ? { max_bubbles: e.pers_max_bubbles } : {}), ...(e.pers_date_format === "us" ? { date_format: "us" as const } : {}), ...(e.pers_greet_first_reply === null ? {} : { greet_first_reply: e.pers_greet_first_reply }) },
     tone_creativity: e.tone_creativity, tone_formality: e.tone_formality, tone_naturalness: e.tone_naturalness, tone_aggressiveness: e.tone_aggressiveness,
     custom_instructions: e.custom_instructions, conversation_examples: e.conversation_examples, confirmation_mode: e.confirmation_mode, objective: e.objective,
     // flags de on/off derivados do estado do módulo (fonte única).

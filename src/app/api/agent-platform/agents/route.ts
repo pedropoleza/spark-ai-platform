@@ -16,7 +16,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { errorResponse, unauthorized } from "@/lib/utils/api";
 import { checkAgentEntitlement } from "@/lib/agent-platform/entitlements";
 import { getTemplate } from "@/lib/repositories/agent-platform.repo";
-import { DEFAULT_SALES_DATA_FIELDS, DEFAULT_RECRUITMENT_DATA_FIELDS } from "@/types/agent";
+import { DEFAULT_PERSONALITY, DEFAULT_SALES_DATA_FIELDS, DEFAULT_RECRUITMENT_DATA_FIELDS } from "@/types/agent";
 
 type AgentType = "account_assistant" | "sales_agent" | "recruitment_agent" | "custom_agent";
 
@@ -100,7 +100,7 @@ export async function POST(request: NextRequest) {
     agent_id: agent.id,
     data_fields: isLead ? defaultDataFields : [],
     ...(isLead
-      ? { enabled_channels: ["SMS"], objective: "qualification_and_booking" }
+      ? { personality: DEFAULT_PERSONALITY, enabled_channels: ["SMS"], objective: "qualification_and_booking" }
       : {}),
   });
 
