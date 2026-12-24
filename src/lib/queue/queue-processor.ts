@@ -3055,7 +3055,7 @@ async function processGroup(
     quantoAntes,
     // H128: período em que o lead disse que está fora.
     ausenciaLead: agendaAusencia
-      ? { rotulo: agendaAusencia.rotulo || null, semVolta: agendaAusencia.semVolta }
+      ? { rotulo: agendaAusencia.rotulo || null, semVolta: agendaAusencia.semVolta, rotina: agendaAusencia.rotina }
       : null,
     feedback: feedbackData as { rating: "positive" | "negative"; ai_message: string; suggestion?: string }[] || [],
     knowledgeBase: knowledgeBase.length > 0 ? knowledgeBase : undefined,
@@ -3320,7 +3320,7 @@ async function processGroup(
       // H128: dias em que o lead disse que está fora (a lista já vem sem eles).
       ausencia:
         agendaAusencia && agendaAusencia.ausencias.length > 0
-          ? { ausencias: agendaAusencia.ausencias, tz: fusoLead?.tz ?? locationTz, rotulo: agendaAusencia.rotulo }
+          ? { ausencias: agendaAusencia.ausencias, tz: fusoLead?.tz ?? locationTz, rotulo: agendaAusencia.rotulo, rotina: agendaAusencia.rotina }
           : null,
       // H129 (chamado 527): a reunião que uma ação de agenda moveria. A do histórico
       // já veio neste turno; o CRM só é consultado quando ela não basta.

@@ -2112,3 +2112,32 @@ nessa conta: 43 certas, 3 em contatos nossos de teste e 6 leads calados por enga
 min de silêncio depois de agendar). Consertar faz a IA falar mais depois do agendamento, e isso pede teste próprio.
 
 **Testes:** `scripts/test-h151-eco-atrasado.ts` (32, com os avisos reais da Ellen; no código anterior, 5 falham).
+
+## H152 (2026-12-24): "só posso no domingo" vale para todas as semanas, não só para esta
+
+**O que aconteceu.** Um lead da Alves Cury, na Califórnia, mandou dois áudios: trabalha de segunda a sábado e só pode
+depois das 7 da noite; "só domingo que eu tô livre, é o único dia". A leitura de ausência (H128) entendeu "fora até
+sábado", e a partir dali qualquer dia servia. A IA respondeu "domingo fica ótimo então" e marcou segunda às 10 da manhã
+dele, no horário de trabalho. A agenda não abre no domingo nem depois das 6 da tarde de lá: nada nela servia. Em 75 dias,
+68 pessoas disseram um limite de dia ou de hora; a IA agendou 20 delas depois disso, 2 no horário errado.
+
+**Decisão.** `queue/rotina-lead.ts` lê o que o lead pode sempre: os dias ("só domingo", "trabalho de segunda a sexta, só
+no sábado depois das 2") e a hora ("só consigo depois das 7 da noite"). O que não cabe sai da lista antes de o modelo ver.
+
+- **Sem vaga nos dias dele:** a IA diz isso e pergunta se ele abre uma exceção ou se prefere que a equipe veja um horário
+  especial. Se ele não cita outro dia, ela passa para a equipe (`handed_off`, com o aviso do H85 onde está ligado). Se o
+  modelo insiste em outro dia, o texto vira essa pergunta e o agendamento sai.
+- **Só a hora, e sem vaga depois dela:** a lista fica inteira e a guarda responde com o mais tarde que existe ("Depois das
+  7 da noite a agenda não tem vaga. O mais tarde que eu tenho é segunda às 6. Esse dá para você?").
+- **Só lê o que foi dito com todas as letras.** "Só na quinta" é escolha de dia e segue no H128. Pergunta, "hoje", "essa
+  semana" e outra pessoa ficam de fora. Em 13.918 mensagens reais: 3 rotinas de dia e 11 de hora, todas certas.
+- **Cai quando ele abre exceção** ("segunda às 6 eu consigo", "qualquer horário", "pode ser às 3?"). "Ok" e "pode ser" não
+  derrubam: não dizem se é a exceção ou a ajuda da equipe.
+- **De brinde,** "a primeira" depois de "só depois das 7" marcava a primeira linha da lista (sábado às 9:30). Sem as linhas
+  que não servem, marca a certa.
+- **Desligar:** `ROTINA_DO_LEAD_DISABLED=1`.
+
+**Fica de fora:** oferecer domingo. A IA só usa os horários que a conta abre na agenda.
+
+**Testes:** `scripts/test-h152-so-pode-no-domingo.ts` (103, com as falas reais). No laboratório, com a agenda e o modelo
+reais, a mesma conversa levou à segunda nas 3 rodadas do código anterior e em nenhuma das 5 do novo.
