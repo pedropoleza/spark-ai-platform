@@ -51,7 +51,7 @@ for (const t of [
 ]) eq(`não lê: "${t.slice(0, 52)}"`, rotulo([lead(t)]), null);
 eq("hora dita em outro fuso não é lida", lerRotina([lead("Só consigo depois das 8 da noite no horário de Boston")], PT), null);
 const NOITE = "Só consigo depois das 7 da noite, trabalho o dia todo";
-for (const t of ["A primeira", "Pode ser na terça", "Terça às 8", "Boa tarde", "Mais tarde te falo", "Obrigado"])
+for (const t of ["A primeira", "Pode ser na terça", "Terça às 8", "Boa tarde", "Mais tarde te falo", "Obrigado", "De manhã não posso", "Às 3 não dá", "Terça 7:30"])
   eq(`"${t}" mantém a hora`, rotulo([lead(NOITE), lead(t, "2026-12-24T19:10:00Z")]), "depois das 7 da noite");
 for (const t of ["Pode ser segunda às 3 da tarde?", "De manhã também dá", "Na hora do almoço então", "Qualquer horário", "Consigo na segunda de tarde"])
   eq(`"${t}" abre exceção`, rotulo([lead(NOITE), lead(t, "2026-12-24T19:10:00Z")]), null);
@@ -71,6 +71,10 @@ for (const t of ["Segunda às 6 eu consigo", "Consigo sim", "Qualquer horário e
 eq("repetir o domingo mantém", rotulo([lead(DOMINGO), lead("Domingo às 11 da manhã, porque eu durmo mais um pouquinho", "2026-12-24T19:10:00Z")]), "no domingo");
 for (const t of ["Ok", "Pode ser", "Sim", "Ok\n[Áudio do contato, transcrito] É das 11 da manhã, porque eu durmo mais um pouquinho."])
   eq(`"${t.slice(0, 40)}" não diz que abriu exceção: mantém`, rotulo([lead(DOMINGO), nos("No domingo a agenda não tem vaga.", "2026-12-24T19:07:00Z"), lead(t, "2026-12-24T19:10:00Z")]), "no domingo");
+for (const t of ["Segunda não dá, eu trabalho", "Não consigo na segunda", "Segunda, não dá", "Hoje não", "Sexta é feriado?", "Feliz natal, bom sábado", "Amanhã te respondo", "Terça tenho médico", "Sexta da semana que vem eu viajo"])
+  eq(`"${t}" mantém o domingo`, rotulo([lead(DOMINGO), lead(t, "2026-12-24T19:10:00Z")]), "no domingo");
+for (const t of ["Segunda não, terça às 6 dá", "Segunda não tem problema", "Pode ser na segunda então", "Terça", "Na segunda então", "Não, segunda às 6 eu consigo", "28/12 às 6", "Quarta é melhor", "Terça dá", "Terça dá pra mim"])
+  eq(`"${t}" abre outro dia`, rotulo([lead(DOMINGO), lead(t, "2026-12-24T19:10:00Z")]), null);
 eq("obrigado mantém", rotulo([lead(DOMINGO), lead("Obrigado", "2026-12-24T19:10:00Z")]), "no domingo");
 
 console.log("\n4) A hora que ele disse");

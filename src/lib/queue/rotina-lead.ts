@@ -117,12 +117,24 @@ const soAHora = (t: string): boolean => {
 /** O lead abriu exceção. "Ok" e "pode ser" sozinhos não dizem se é a exceção ou a ajuda da equipe. */
 const ABRIU = /^(?:consigo|posso)\b|\b(?:qualquer (?:dia|horario|hora)|tanto faz|eu consigo|consigo sim|posso sim|dou um jeito|(?:abro|faco|abrir|fazer) (?:uma )?excecao)\b/;
 
-/** Ele saiu da rotina? Com dias, falando de outro dia; só com a hora, falando de hora ou período mais cedo. */
-function saiuDaRotina(r: RotinaDoLead, t: string, proprio: string): boolean {
-  if (ABRIU.test(t)) return true;
-  if (r.dias.length > 0) return diasDe(t.replace(TRABALHA_DE_A, " ")).some((d) => !r.dias.includes(d)) || /\b(?:hoje|amanha)\b|\d\/\d/.test(t);
-  const maisCedo = lerHoras(proprio).some((h) => Math.max(...h.leituras) * 60 + h.min < r.depoisDe!);
-  return maisCedo || /\b(?:manha|cedo|almoco)\b/.test(t) || (r.depoisDe! >= 18 * 60 && /(?<!boa |mais )\btarde\b/.test(t));
+const OUTRO_DIA = /\b(?:hoje|amanha)\b|\d\/\d/;
+const SERVE = /\b(?:pode|podemos|posso|consigo|da(?=$|\s+(?:certo|sim|pra|para)\b)|serve|funciona|melhor|prefiro|quero|vamos|marc\w+|sim|ok|fechado|problema|(?:fica|esta|ta|e|seria) (?:otimo|bom))\b/;
+/** "Terça", "na segunda então": a frase é só o dia. */
+const SO_O_DIA = new RegExp(`^(?:\\s|${DIA}|hoje|amanha|[\\d/]|\\b(?:a|o|e|ou|na|no|de|pra|para|entao)\\b)+$`);
+
+/**
+ * Ele saiu da rotina? Com dias, aceitando ou propondo outro dia; só com a hora, falando de hora ou
+ * período mais cedo. O que ele recusa não conta: "segunda não dá, eu trabalho" confirma a rotina.
+ */
+function saiuDaRotina(r: RotinaDoLead, t: string): boolean {
+  const frases = t.replace(TRABALHA_DE_A, " ").replace(/,\s*(?=nao\b)/g, " ").split(/[.!?\n,;]+/).filter((f) => !/\bnao\b(?!\s+(?:tem|ha)\s+problema)/.test(f));
+  return frases.some((f) => {
+    if (ABRIU.test(f.trim())) return true;
+    const horas = lerHoras(f);
+    if (r.dias.length > 0) return (OUTRO_DIA.test(f) || diasDe(f).some((d) => !r.dias.includes(d))) && (horas.length > 0 || SERVE.test(f) || SO_O_DIA.test(f));
+    const maisCedo = horas.some((h) => Math.max(...h.leituras) * 60 + h.min < r.depoisDe!);
+    return maisCedo || /\b(?:manha|cedo|almoco)\b/.test(f) || (r.depoisDe! >= 18 * 60 && /(?<!boa |mais )\btarde\b/.test(f));
+  });
 }
 
 /**
@@ -147,7 +159,7 @@ export function lerRotina(falas: ReadonlyArray<{ de: "lead" | "nos"; texto: stri
     // "Só domingo" e depois "só depois das 5": a hora é do domingo. "Trabalho todos os dias, só depois das 7" é dos outros.
     else if (rotina && dita !== null) rotina = rotina.dias.length > 0 && !/\b(?:todos os dias|outros dias|semana|trabalh\w*)\b/.test(t) ? { ...rotina, desde: dita } : { ...rotina, depoisDe: dita };
     else if (dita !== null && soAHora(t)) rotina = { dias: [], desde: null, depoisDe: dita, trecho: proprio.trim().slice(0, 200), ditaEm: f.em };
-    else if (rotina && saiuDaRotina(rotina, t, proprio)) rotina = null;
+    else if (rotina && saiuDaRotina(rotina, t)) rotina = null;
   }
   return rotina;
 }

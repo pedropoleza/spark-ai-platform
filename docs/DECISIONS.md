@@ -2132,12 +2132,12 @@ no sábado depois das 2") e a hora ("só consigo depois das 7 da noite"). O que 
 - **Só lê o que foi dito com todas as letras.** "Só na quinta" é escolha de dia e segue no H128. Pergunta, "hoje", "essa
   semana" e outra pessoa ficam de fora. Em 13.918 mensagens reais: 3 rotinas de dia e 11 de hora, todas certas.
 - **Cai quando ele abre exceção** ("segunda às 6 eu consigo", "qualquer horário", "pode ser às 3?"). "Ok" e "pode ser" não
-  derrubam: não dizem se é a exceção ou a ajuda da equipe.
+  derrubam: não dizem se é a exceção ou a ajuda da equipe. "Segunda não dá, eu trabalho" também não: confirma a rotina.
 - **De brinde,** "a primeira" depois de "só depois das 7" marcava a primeira linha da lista (sábado às 9:30). Sem as linhas
   que não servem, marca a certa.
 - **Desligar:** `ROTINA_DO_LEAD_DISABLED=1`.
 
 **Fica de fora:** oferecer domingo. A IA só usa os horários que a conta abre na agenda.
 
-**Testes:** `scripts/test-h152-so-pode-no-domingo.ts` (103, com as falas reais). No laboratório, com a agenda e o modelo
-reais, a mesma conversa levou à segunda nas 3 rodadas do código anterior e em nenhuma das 5 do novo.
+**Testes:** `scripts/test-h152-so-pode-no-domingo.ts` (125, com as falas reais). No laboratório, com a agenda e o modelo
+reais, a mesma conversa levou à segunda nas 3 rodadas do código anterior e em nenhuma das 7 do novo.
