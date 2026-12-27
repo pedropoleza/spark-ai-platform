@@ -4,6 +4,16 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-27] Quem já tem reunião recebe resposta, e com a hora certa (H156)
+
+### Fixed
+- **A IA ficava até 1 hora calada depois da confirmação ou do lembrete automático**: a cópia que o WhatsApp faz da mensagem
+  parecia resposta da equipe. Mensagem de gente continua segurando a IA.
+- **"Sua reunião está marcada para sexta às 3 PM" virava "deixa eu confirmar esse horário na agenda" ou uma oferta de
+  outros horários.** As duas travas agora conferem se a reunião existe, inclusive a que o lead marcou pelo link.
+- **Um "Ok" não move mais a reunião**, e a IA não diz mais a hora errada a quem mora em outro fuso.
+- Repetir a mesma reunião não cria a segunda nem dispara a confirmação de novo.
+
 ## [2026-12-24] A IA não se pausa mais por causa de um aviso atrasado (H151)
 
 ### Fixed

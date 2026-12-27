@@ -24,6 +24,8 @@
  *    antes só marca um terceiro se o lead pediu. "A primeira" de um lead da Califórnia virava o
  *    primeiro horário da LISTA, 8 da manhã dele, que ele nunca leu. Refaz 1 vez com as duas
  *    opções; se insistir, não marca e pergunta.
+ * 6. A hora da reunião que ele já tem (H156): dita errada ao confirmar ou lembrar, é trocada pela da
+ *    agenda (hora-da-reuniao.ts). E o horário dela existe, mesmo fora da lista de livres.
  */
 
 import type { AIResponse, AIAction } from "@/types/ai";
@@ -32,6 +34,7 @@ import { datasOferecidasNaAusencia, type Ausencia } from "@/lib/queue/ausencia-l
 import { conferirConversaoDeFuso } from "@/lib/queue/conversao-fuso-guard";
 import { falaDeRecusa, leadEscolheuHorario, leadPediuOutroHorario, relogioDaConta, relogioNoFuso, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
 import { lerDatas } from "@/lib/queue/datas-lead";
+import { acertarHoraDaReuniao, ehAHoraDaReuniao, ehODiaDaReuniao, type ReuniaoNoRelogio } from "@/lib/queue/hora-da-reuniao";
 import { conferirOfertasDeHorario, falarHorario, lerDias, lerHoras, linhasDaOrdem, ofertaDeterministica, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
 import {
   diferencaMinutos,
@@ -69,6 +72,8 @@ export interface AgendaGuardInput {
    * quando o turno traz ação de agenda. Ausente = guarda 4 desligada.
    */
   reuniaoMarcada?: () => Promise<{ inicioIso: string } | null>;
+  /** H156: as reuniões futuras do lead que o turno já conhece (ISO), sem consultar nada. Ausente = guarda 6 desligada. */
+  reunioesDoLead?: readonly string[];
   /** O que saiu para o lead antes deste turno, da mais nova para a mais velha. */
   falasAnteriores?: readonly FalaAnterior[];
   /** Mensagem nossa que o lead citou ao responder. */
@@ -118,6 +123,8 @@ interface Diagnostico {
   messages: string[];
   /** Conversões de fuso corrigidas no texto (H130). */
   conversoes: string[];
+  /** Horas da reunião que ele já tem, corrigidas no texto (H156). */
+  horaDaReuniao: string[];
   correcoes: string[];
   invalidas: Array<{ bolha: number; trecho: string }>;
   fusoErrado: FusoErrado | null;
@@ -173,26 +180,32 @@ function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
   // O cadastro diz um estado e o lead acabou de citar outro: na dúvida não se afirma conversão.
   const lugar = lugarNaFalaDoLead(input.mensagemDoLead);
   const fusoEmDuvida = !!lugar && !!input.fusoLead && !mesmoFuso(lugar.tz, input.fusoLead, input.agora ?? new Date());
+  const reunioes = input.reunioesDoLead ?? [];
+  const slotsIso = input.slotsIso && [...input.slotsIso, ...reunioes];
   const fuso = conferirConversaoDeFuso(bolhas(r), {
     fusoLista: input.fusoLista,
     fusoLead: fusoEmDuvida ? null : input.fusoLead,
-    slotsIso: input.slotsIso,
+    slotsIso,
     agora: input.agora,
   });
-  const msgs = fuso.messages;
+  // Turno que marca ou muda outro horário fala dele, não da reunião que já existe.
+  const outroHorario = acoesDeAgenda(r).some((a) => !reunioes.some((iso) => mesmoHorarioDaReuniao(a.start_time!, iso, input)));
+  const acerto = acertarHora(fuso.messages, outroHorario ? [] : reunioes, input);
+  const msgs = acerto.messages;
   let messages = msgs;
   let correcoes: string[] = [];
   let invalidas: Array<{ bolha: number; trecho: string }> = [];
   let manhaDoLead: string[] = [];
   const agendando = acoesDeAgenda(r).length > 0;
-  if (input.slotsIso !== undefined && (!input.pularOferta || agendando)) {
-    const g = conferirOfertasDeHorario(msgs, input.slotsIso, input.fusoLista, {
+  if (slotsIso !== undefined && (!input.pularOferta || agendando)) {
+    const g = conferirOfertasDeHorario(msgs, slotsIso, input.fusoLista, {
       fusoLead: input.fusoLead,
       agora: input.agora,
     });
     messages = g.messages;
     correcoes = g.correcoes;
     invalidas = g.invalidas;
+    const oferecidos = g.validas.filter((iso) => !reunioes.some((dele) => isSameSlotInstant(dele, iso)));
     if (input.ausencia) {
       for (const x of datasOferecidasNaAusencia(messages, input.ausencia.ausencias, input.ausencia.tz, input.agora ?? new Date())) {
         if (!invalidas.some((i) => i.bolha === x.bolha && i.trecho.includes(x.trecho))) invalidas.push(x);
@@ -202,12 +215,22 @@ function diagnosticar(r: AIResponse, input: AgendaGuardInput): Diagnostico {
     // do LEAD. Oferta de manhã no fuso dele, sem ele ter pedido manhã, refaz 1x.
     const pediuManha = /manh[ãa]|cedo|am|\d\s*a\.?m\.?/i.test(input.mensagemDoLead || "");
     if (input.preferirTardeNoite && input.fusoLead && !pediuManha && !agendando) {
-      manhaDoLead = g.validas.filter((iso) => (horaMinutoNoFuso(iso, input.fusoLead!)?.h ?? 12) < 12);
+      manhaDoLead = oferecidos.filter((iso) => (horaMinutoNoFuso(iso, input.fusoLead!)?.h ?? 12) < 12);
     }
-    if (input.quantoAntes && input.fusoLead && !agendando) manhaDoLead = cedoDemais(g.validas, input, input.fusoLead);
+    if (input.quantoAntes && input.fusoLead && !agendando) manhaDoLead = cedoDemais(oferecidos, input, input.fusoLead);
   }
-  return { messages, conversoes: fuso.correcoes, correcoes, invalidas, fusoErrado: fusoDoAgendamento(r, input), manhaDoLead };
+  return { messages, conversoes: fuso.correcoes, horaDaReuniao: acerto.correcoes, correcoes, invalidas, fusoErrado: fusoDoAgendamento(r, input), manhaDoLead };
 }
+
+/** Guarda 6: a hora da reunião que o lead já tem, dita errada no texto. */
+const acertarHora = (bs: readonly string[], reunioes: readonly string[], input: AgendaGuardInput) =>
+  acertarHoraDaReuniao(bs, {
+    reunioes,
+    fusoLista: input.fusoLista,
+    fusoLead: input.fusoLead,
+    agora: input.agora ?? new Date(),
+    mensagemDoLead: input.mensagemDoLead,
+  });
 
 /** A hora que o lead disse, no fuso dele, convertida para o fuso da lista. */
 function convertida(f: FusoErrado, fusoLista: string, agora: Date): { h: number; min: number } {
@@ -334,11 +357,7 @@ const RE_AFIRMA =
 const RE_AFIRMA_MUDANCA =
   /(?<![\p{L}])(?:remarquei|reagendei|remarcad[oa]|reagendad[oa]|remarco|reagendo|mudei|transferi|adiei|vou\s+(?:remarcar|reagendar|mudar)|te\s+(?:reagendo|remarco))(?![\p{L}])/iu;
 
-interface ReuniaoDoLead {
-  iso: string;
-  fusoLista: string;
-  fusoLead: string | null;
-  agora: Date;
+interface ReuniaoDoLead extends ReuniaoNoRelogio {
   /** O lead disse que não vai: "pronto, confirmado" já é falar de outra. */
   recusou: boolean;
 }
@@ -351,27 +370,7 @@ const citaHorario = (b: string) => lerDatas(b).length > 0 || lerHoras(b).length 
 function soFalaDaReuniao(b: string, r: ReuniaoDoLead): boolean {
   const horas = lerHoras(b);
   const dias = lerDias(b);
-  if (horas.length + dias.length === 0) return false;
-  const relogios = [r.fusoLista, r.fusoLead].filter((x): x is string => !!x).map((tz) => {
-    const hm = horaMinutoNoFuso(r.iso, tz);
-    const p = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(r.iso));
-    const h = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(r.agora);
-    const dia = (q: Intl.DateTimeFormatPart[]) => {
-      const g = (t: string) => parseInt(q.find((x) => x.type === t)?.value || "0", 10);
-      return { utc: Date.UTC(g("year"), g("month") - 1, g("day")), d: g("day"), m: g("month") };
-    };
-    return { hm, dia: dia(p), hoje: dia(h) };
-  });
-  return (
-    horas.every((x) => relogios.some((k) => !!k.hm && x.leituras.includes(k.hm.h) && x.min === k.hm.min)) &&
-    dias.every((x) =>
-      relogios.some((k) =>
-        x.data ? x.data.d === k.dia.d && x.data.m === k.dia.m
-        : x.diaSemana !== null ? x.diaSemana === new Date(k.dia.utc).getUTCDay()
-        : x.relativo === Math.round((k.dia.utc - k.hoje.utc) / 86_400_000),
-      ),
-    )
-  );
+  return horas.length + dias.length > 0 && horas.every((x) => ehAHoraDaReuniao(x, r)) && dias.every((x) => ehODiaDaReuniao(x, r));
 }
 
 /** Alguma frase (que não é pergunta) dá a mudança como feita? */
@@ -435,6 +434,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
   let resposta: AIResponse = { ...input.resposta };
   let diag = diagnosticar(resposta, input);
   if (diag.conversoes.length > 0) notas.push(...diag.conversoes.map((c) => `fuso: ${c}`));
+  if (diag.horaDaReuniao.length > 0) notas.push(...diag.horaDaReuniao.map((c) => `reunião: ${c}`));
   if (diag.correcoes.length > 0) notas.push(...diag.correcoes.map((c) => `oferta: ${c}`));
   resposta.message = diag.messages;
 
@@ -458,6 +458,15 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
     resposta.actions = (resposta.actions || []).filter((x) => !ruins.has(x));
     if (recusou && resposta.conversation_status === "booked") resposta.conversation_status = "active";
   };
+  // H156: "Ok" respondido com a reunião dele em outra hora, e a ação ia gravar essa hora. Certa a hora, o
+  // texto só fala da reunião que existe e o caso é o de baixo, sem refazer o turno.
+  if (mover && reuniaoDoLead) {
+    const acerto = acertarHora(bolhas(resposta), [mover.reuniaoIso], input);
+    if (acerto.correcoes.length > 0 && !afirmaMudanca(acerto.messages, reuniaoDoLead)) {
+      resposta.message = acerto.messages;
+      notas.push(...acerto.correcoes.map((c) => `reunião: ${c}`));
+    }
+  }
   // O texto já pergunta ou oferece (só a ação estava errada): a ação sai e o texto fica.
   if (mover && reuniaoDoLead && !afirmaMudanca(bolhas(resposta), reuniaoDoLead)) {
     tirarMovimento();
@@ -525,6 +534,7 @@ Se ele escolheu uma das duas, o horário é o start_time dela, e para agendar va
       );
       resposta = { ...nova, message: d2.messages };
       if (d2.conversoes.length > 0) notas.push(...d2.conversoes.map((c) => `fuso (refeito): ${c}`));
+      if (d2.horaDaReuniao.length > 0) notas.push(...d2.horaDaReuniao.map((c) => `reunião (refeito): ${c}`));
       if (d2.correcoes.length > 0) notas.push(...d2.correcoes.map((c) => `oferta (refeito): ${c}`));
       mover = await moverSemEscolha(resposta, input, reuniao);
       semCombinar = await marcarSemCombinar(resposta, input, reuniao);

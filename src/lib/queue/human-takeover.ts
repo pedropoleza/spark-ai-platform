@@ -338,8 +338,16 @@ function textoNormal(s?: string | null): string {
  * confirmação do agendamento), a cópia passava por "a equipe escreveu" e a IA se
  * pausava logo depois de agendar, engolindo o "Perfeito" do lead. Cópia = mesmo
  * texto de uma saída de automação ou da API até 3 min antes.
+ *
+ * `soDeAutomacao` (H156): deixa de fora a cópia do que saiu pela API. É para quem não
+ * lê a mensagem original (`isHumanOutboundMessage` descarta toda "api"): ali a cópia do
+ * que alguém digitou no CRM é o único sinal de que a equipe escreveu.
  */
-export function ehEspelhoDeEnvio<T extends MensagemDoHistoricoGhl>(m: T, mensagens: T[]): boolean {
+export function ehEspelhoDeEnvio<T extends MensagemDoHistoricoGhl>(
+  m: T,
+  mensagens: T[],
+  { soDeAutomacao = false }: { soDeAutomacao?: boolean } = {},
+): boolean {
   const corpo = textoNormal(m.body);
   if (!corpo || corpo.length < 12) return false;
   const t = Date.parse(String(m.dateAdded));
@@ -347,7 +355,7 @@ export function ehEspelhoDeEnvio<T extends MensagemDoHistoricoGhl>(m: T, mensage
   return mensagens.some((o) => {
     if (o === m || o.direction !== "outbound") return false;
     const fonte = String(o.source || "").toLowerCase();
-    if (!AUTOMATION_SOURCES.has(fonte) && fonte !== "api") return false;
+    if (!AUTOMATION_SOURCES.has(fonte) && (soDeAutomacao || fonte !== "api")) return false;
     if (textoNormal(o.body) !== corpo) return false;
     const to = Date.parse(String(o.dateAdded));
     return !Number.isNaN(to) && to <= t + 5_000 && t - to <= JANELA_ESPELHO_MS;

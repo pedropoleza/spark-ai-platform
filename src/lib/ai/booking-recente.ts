@@ -24,7 +24,8 @@ import { isSameSlotInstant } from "@/lib/ai/slot-guard";
 /** Janela em que uma re-emissão ainda é "o mesmo booking", não um pedido novo. */
 export const JANELA_BOOKING_RECENTE_MS = 15 * 60_000;
 
-export type BookingRecente = { start_time: string; created_at: string };
+/** `repetido`: o modelo repetiu uma reunião que já existia, e nada mudou na agenda. */
+export type BookingRecente = { start_time: string; created_at: string; repetido?: boolean };
 
 /**
  * Decide, a partir das linhas de log, se `startTime` já foi agendado com
@@ -45,6 +46,29 @@ export function achaBookingNoMesmoInstante(
   return null;
 }
 
+/** Os bookings deste agente com este contato na janela, do mais novo para o mais velho. Lança se o banco falhar. */
+async function lerBookings(agentId: string, contactId: string, janelaMs: number): Promise<BookingRecente[]> {
+  const supabase = createAdminClient();
+  const desde = new Date(Date.now() - janelaMs).toISOString();
+  const { data } = await supabase
+    .from("execution_log")
+    .select("action_payload,created_at")
+    .eq("agent_id", agentId)
+    .eq("contact_id", contactId)
+    .eq("success", true)
+    .in("action_type", ["book_appointment", "reschedule_appointment"])
+    .gte("created_at", desde)
+    .order("created_at", { ascending: false })
+    .limit(20);
+  return (data ?? [])
+    .map((r): BookingRecente | null => {
+      const p = (r.action_payload ?? {}) as Record<string, unknown>;
+      const st = typeof p.start_time === "string" ? p.start_time : "";
+      return st ? { start_time: st, created_at: String(r.created_at), repetido: p.mode === "idempotent_noop" } : null;
+    })
+    .filter((x): x is BookingRecente => x !== null);
+}
+
 /**
  * Consulta o `execution_log` do MESMO agente+contato. Fail-open: qualquer erro
  * devolve null e o caminho antigo (fetch no CRM) segue valendo — este check só
@@ -58,26 +82,25 @@ export async function buscaBookingRecente(
 ): Promise<BookingRecente | null> {
   if (!startTime || !agentId || !contactId) return null;
   try {
-    const supabase = createAdminClient();
-    const desde = new Date(Date.now() - janelaMs).toISOString();
-    const { data } = await supabase
-      .from("execution_log")
-      .select("action_payload,created_at")
-      .eq("agent_id", agentId)
-      .eq("contact_id", contactId)
-      .eq("success", true)
-      .in("action_type", ["book_appointment", "reschedule_appointment"])
-      .gte("created_at", desde)
-      .order("created_at", { ascending: false })
-      .limit(20);
-    const linhas: BookingRecente[] = (data ?? [])
-      .map((r) => {
-        const p = (r.action_payload ?? {}) as Record<string, unknown>;
-        const st = typeof p.start_time === "string" ? p.start_time : "";
-        return st ? { start_time: st, created_at: String(r.created_at) } : null;
-      })
-      .filter((x): x is BookingRecente => x !== null);
-    return achaBookingNoMesmoInstante(linhas, startTime, new Date(), janelaMs);
+    return achaBookingNoMesmoInstante(await lerBookings(agentId, contactId, janelaMs), startTime, new Date(), janelaMs);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * H156: o início da última reunião que este agente marcou ou mudou com este contato na janela. O CRM ainda
+ * não a devolve quando o "Ok" do lead chega um minuto depois. Fail-open como a de cima.
+ */
+export async function reuniaoRecemMarcada(
+  agentId: string,
+  contactId: string,
+  janelaMs = JANELA_BOOKING_RECENTE_MS,
+): Promise<string | null> {
+  if (!agentId || !contactId) return null;
+  try {
+    // A repetição que não mexeu na agenda não renova a janela: a equipe pode ter mudado a reunião depois.
+    return (await lerBookings(agentId, contactId, janelaMs)).find((b) => !b.repetido)?.start_time ?? null;
   } catch {
     return null;
   }

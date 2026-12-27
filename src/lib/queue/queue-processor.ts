@@ -37,6 +37,8 @@ import { resolveForbiddenTerms } from "@/lib/ai/outbound-sanitizer";
 import { transcribeAudioFromUrlVerbose } from "@/lib/ai/audio-transcriber";
 import { slotWindowDays } from "@/lib/queue/slot-window";
 import { antecedenciaMinima, filtrarAntecedencia, ofereceQuantoAntes } from "@/lib/queue/quanto-antes";
+import { anotarHoraDaReuniao, reunioesFuturas } from "@/lib/queue/hora-da-reuniao";
+import { reuniaoRecemMarcada } from "@/lib/ai/booking-recente";
 import { horariosJaOferecidos, montarQuantoAntes } from "@/lib/queue/slot-offer-guard";
 import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, gravarFusoDoContato, type FusoDaConversa, type LugarDoLead } from "@/lib/queue/fuso-do-contato";
 import { alertarAtendimento, type MotivoAlerta } from "@/lib/queue/alerta-atendimento";
@@ -3003,6 +3005,13 @@ async function processGroup(
     }
   }
 
+  // H156: as reuniões que o lead já tem; o nosso registro vem antes do CRM, que demora a mostrar a que
+  // acabou de mudar. O modo remarcação (H103) tem o texto dele e fica como está.
+  const reunioesDoLead = modoRemarcacao
+    ? []
+    : reunioesFuturas(leadHistory?.reunioes, await reuniaoRecemMarcada(agent.id, group.contactId));
+  const reuniaoMarcada = reunioesDoLead[0] ?? null;
+
   // H140: as 2 opções mais próximas, prontas para o modelo. Fica de fora do turno que mexe em
   // reunião marcada e de quem viaja sem dizer até quando (ali a pergunta vem antes da oferta).
   const quantoAntes = quantoAntesLigado
@@ -3053,6 +3062,8 @@ async function processGroup(
     fusoLead,
     // H140: as 2 opções mais próximas e a nossa última oferta.
     quantoAntes,
+    // H156: a reunião que ele já tem, ao lado da lista de horários.
+    reuniaoMarcada,
     // H128: período em que o lead disse que está fora.
     ausenciaLead: agendaAusencia
       ? { rotulo: agendaAusencia.rotulo || null, semVolta: agendaAusencia.semVolta }
@@ -3127,7 +3138,8 @@ async function processGroup(
   // Rolling summarization: se histórico passou de threshold, condensar
   // mensagens antigas num resumo reaproveitável (cacheado em conversation_state).
   const compressed = await compressHistory({
-    turns: conversationTurns,
+    // H156: a hora da confirmação e dos lembretes da reunião vai com o fuso escrito.
+    turns: anotarHoraDaReuniao(conversationTurns, reuniaoMarcada, locationTz, fusoLead?.tz),
     cachedSummary: (convState as { history_summary?: string } | null)?.history_summary,
     cachedCoveredCount: (convState as { history_summary_covers_count?: number } | null)?.history_summary_covers_count,
     billing: {
@@ -3330,8 +3342,7 @@ async function processGroup(
         ? undefined
         : async () => {
             if (modoRemarcacao) return { inicioIso: modoRemarcacao.reuniao.startTime };
-            const futura = leadHistory?.reunioes?.find((r) => Date.parse(r.inicioIso) > Date.now());
-            if (futura) return { inicioIso: futura.inicioIso };
+            if (reuniaoMarcada) return { inicioIso: reuniaoMarcada };
             if (leadHistory?.reunioes && convState?.status !== "booked") return null;
             const noCrm = await findExistingAppointment(ghlClient, group.contactId, group.locationId, undefined, {
               timeZone: locationTz,
@@ -3339,6 +3350,7 @@ async function processGroup(
             });
             return noCrm ? { inicioIso: noCrm.startTime } : null;
           },
+      reunioesDoLead,
       preferirTardeNoite: (config as { preferred_time_slot?: string | null }).preferred_time_slot === "afternoon_evening",
       quantoAntes,
       regenerar: async (diretiva) => {
@@ -3711,6 +3723,9 @@ async function processGroup(
     timezone: locationTz, // H66: corrige offset do start_time pro fuso da conta
     // H115: confirmação do agendamento no horário do lead (com o da conta entre parênteses).
     fusoLead: fusoLead?.tz ?? undefined,
+    // H156: a reunião que ele já tem não é agendada de novo, e lembrar dela não é afirmação falsa.
+    reunioesDoLead,
+    mensagemDoLead: group.syntheticTrigger ? "" : falaDoLead.proprio,
     // H119: teto de bolhas do agente.
     maxBolhas: (config as { personality?: { max_bubbles?: number | null } | null }).personality?.max_bubbles ?? null,
     // H134: data no formato americano (a troca é a última coisa antes de enviar).

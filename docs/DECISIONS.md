@@ -2108,7 +2108,53 @@ nessa conta: 43 certas, 3 em contatos nossos de teste e 6 leads calados por enga
   (app, sem usuário) passaria por gente e a IA se pausaria logo depois de agendar.
 - **Custo:** uma leitura a mais, só quando ia pausar.
 
-**Fica de fora:** a mesma cópia da confirmação automática ainda conta como resposta de gente no `should-respond` (até 60
-min de silêncio depois de agendar). Consertar faz a IA falar mais depois do agendamento, e isso pede teste próprio.
+**Ficou de fora:** a mesma cópia da confirmação automática ainda contava como resposta de gente no `should-respond` (até
+60 min de silêncio depois de agendar). Consertado no H156, junto com o que a IA diz quando volta a falar.
 
 **Testes:** `scripts/test-h151-eco-atrasado.ts` (32, com os avisos reais da Ellen; no código anterior, 5 falham).
+
+## H156 (2026-12-27): quem já tem reunião recebe resposta, e com a hora certa
+
+**O que aconteceu.** Com a reunião marcada, a IA errava de três jeitos, e quase sempre por culpa das nossas travas:
+
+- **Ficava calada por até 60 min.** A confirmação e os lembretes saem pela automação e voltam ao CRM segundos depois como
+  cópia do WhatsApp (app, sem usuário). O `should-respond` e o modo remarcação (H103) liam a cópia como "a equipe
+  escreveu". Em 60 dias, 24 dos 27 silêncios do Alves Cury. Em 27/12 a Ellen avisou de uma emergência e só foi
+  respondida 56 min depois, por uma pessoa.
+- **A resposta certa era trocada.** A trava de ofertas não achava a hora da reunião na lista de livres (quem a ocupa é a
+  própria reunião) e refazia o turno; a do "está marcada" (H58) trocava a frase, porque nada tinha sido agendado naquele
+  turno. Em 60 dias, 8 pessoas: 5 ouviram "deixa eu confirmar esse horário na agenda e já te retorno", 2 receberam oferta
+  de outros horários e uma disse "Sim, confirmado." e teve a reunião mudada de 12:00 para 9:00 (08/11). Seis são da
+  Jussara, onde o lead marca sozinho pelo link no meio da conversa.
+- **Dizia a hora errada a quem mora em outro fuso.** A confirmação sai no relógio do lead, a lista de livres no da conta, e
+  o modelo casa uma com a outra: 12 de 15 respostas erradas no laboratório, com um lead do Texas. E um "Ok" movia a
+  reunião 1 h, porque a guarda 4 (H129) lia a hora errada como escolha dele. Isso ainda não aparecia porque a IA calava:
+  soltar só o silêncio levaria o erro aos leads. Por isso o conserto é um só.
+
+**Decisão.** Quem diz se existe reunião é a agenda (`queue/hora-da-reuniao.ts`): as futuras do histórico, de qualquer
+calendário e marcadas por qualquer um, mais a que a IA acabou de marcar (15 min, até o CRM devolvê-la).
+
+- **Cópia de mensagem automática não é gente** (`ehEspelhoDeEnvio`), no `should-respond` e no H103. Pessoa da equipe
+  continua segurando a IA.
+- **O modelo lê a reunião ao lado da lista**, no relógio do lead e no da conta, e a hora da automação no histórico ganha o
+  fuso. Erro com o Claude de produção: 12 em 15 antes, 5 em 50 depois.
+- **O que sobra é corrigido na frase**, e só quando ela fala da reunião: tudo certo ou nada. Pergunta, oferta, mudança e
+  passado ("estava marcada") ficam como o modelo escreveu.
+- **A hora da própria reunião vale** na trava de ofertas, e **"está marcada" é verdade** quando a reunião existe: mesmo dia
+  e hora, ou sem hora nenhuma se o lead não pediu outra coisa.
+- **Repetir a mesma reunião não é agendar:** a ação vira `idempotent_noop`. Com hora diferente e sem pedido do lead, ela sai
+  sem refazer o turno.
+
+**Limites conhecidos.** Por 15 min o nosso registro vence o CRM: quem cancela e pede de novo a mesma hora nesse intervalo
+lê a confirmação sem reunião nova (igual ao H73). Sem histórico ligado no agente, só conta a reunião que a IA acabou de
+marcar. "É 10 ou 11 horas?" ainda conta como dizer 11, se o modelo tentar mover. Oferecer outro horário por conta própria a
+quem já tem reunião só está coberto pelo texto que o modelo lê (1 caso em 60 dias).
+
+**Fica de fora:** no histórico, as cópias e as mensagens da própria IA ainda aparecem como "Humano (rep)"; se a leitura
+dos envios da IA falhar, a mensagem dela conta como equipe; e a frase "já te retorno" continua prometendo um retorno que
+ninguém agenda, nos casos em que a troca é correta.
+
+**Testes:** `scripts/test-h156-copia-do-lembrete.ts` (18), `scripts/test-h156-hora-da-reuniao.ts` (103) e a parte 10 de
+`scripts/test-h140-turno-completo.ts` (24 cenas de turno completo; no código anterior, 22 falham). Fora do repositório:
+198 respostas do Claude de produção no laboratório, com leads fictícios e sem envio. As 30 da Jussara estavam todas
+certas; as travas anteriores estragariam 27, as de agora nenhuma.

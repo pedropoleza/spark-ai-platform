@@ -188,7 +188,7 @@ export function lerHoras(frase: string): MencaoHora[] {
 }
 
 /** Fuso do rótulo logo depois da hora ("ET", "no seu horário", "CT"); null = sem rótulo. */
-function fusoDoRotulo(depois: string, fusoLead: string | null): string | null {
+export function fusoDoRotulo(depois: string, fusoLead: string | null): string | null {
   const janela = depois.slice(0, 32);
   const seu = RE_SEU_HORARIO.exec(janela);
   const det = detectarFusoNoTexto(janela);

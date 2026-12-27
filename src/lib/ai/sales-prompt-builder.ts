@@ -5,6 +5,7 @@ import { RUNTIME_DATA_AMERICANA } from "@/lib/queue/data-americana";
 import { PREFERENCIA_QUANTO_ANTES } from "@/lib/queue/quanto-antes";
 import { linhasDaOrdem, segundaAmbigua, type OrdemDaOferta, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
 import { rotuloDoSlot } from "@/lib/queue/lead-day-guard";
+import { textoDaReuniaoMarcada } from "@/lib/queue/hora-da-reuniao";
 import { buildCalendarGrounding } from "@/lib/account-assistant/calendar-grounding";
 import { composePersonalityProfile } from "@/lib/ai/behavior-blocks";
 import { isHumanOutboundSource } from "@/lib/ghl/message-sources";
@@ -116,6 +117,11 @@ export interface PromptContext {
    * prompt igual ao de sempre.
    */
   ausenciaLead?: { rotulo: string | null; semVolta: boolean } | null;
+  /**
+   * H156: a próxima reunião do lead (ISO). Vai escrita ao lado da lista de horários: sem isso o modelo
+   * procurava na lista a hora da confirmação e respondia a de outro fuso. Ausente = prompt de sempre.
+   */
+  reuniaoMarcada?: string | null;
   /** H140: agente que oferece o quanto antes (as opções já escolhidas pelo código). */
   quantoAntes?: Pick<QuantoAntes, "opcoes" | "antecedenciaMin" | "ultimaOferta" | "ordem"> | null;
   /** Só o laboratório (`/api/agents/test`) preenche: mede um texto de "como propor" no lugar exato do texto do código. */
@@ -374,7 +380,7 @@ Agora no timezone do lead: ${currentTime}
 ${calLead.block}
 ${ctx.availableSlots}
 
-${textoDeComoPropor(ctx, faltaParaAgendar(ctx, pending))}
+${reuniaoJaMarcada(ctx)}${textoDeComoPropor(ctx, faltaParaAgendar(ctx, pending))}
 Copie da lista o dia da semana, a data e a hora JUNTOS, da mesma linha: o horário de um dia não vale para outro dia. Todo horário que você oferecer é conferido com a agenda antes de sair. Escreva a data por extenso ("terça, 10 de novembro"), nunca com barra.
 Se o lead perguntar "qual o último horário?" ou um horário específico, responda SEMPRE com base na lista acima (ela já mostra o último horário real de cada dia). Nunca diga que um horário não existe sem checar a lista.`);
       const siglaLista = siglaDoFuso(ctx.timezone);
@@ -693,6 +699,12 @@ Ao agendar com sucesso, defina conversation_status = "booked".${goldenRule}${fle
     default:
       return "";
   }
+}
+
+/** H156: a reunião que o lead já tem, ao lado da lista. */
+function reuniaoJaMarcada(ctx: PromptContext): string {
+  const texto = textoDaReuniaoMarcada(ctx.reuniaoMarcada ?? null, ctx.timezone, ctx.fusoLead?.tz);
+  return texto && `${texto}\n`;
 }
 
 /**

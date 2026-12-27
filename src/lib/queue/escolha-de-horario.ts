@@ -311,14 +311,24 @@ export function leadEscolheuHorario(p: EscolhaInput): { escolheu: boolean; via: 
     t: normalizarFala(f.texto),
     base: f.em && !isNaN(Date.parse(f.em)) ? relogioNoFuso(new Date(f.em), p.fusoLista) : relogioNoFuso(p.agora, p.fusoLista),
   }));
+  // H156 (Alves Cury): no dia da reunião que ele já tem, a hora DELA não oferece nem escolhe outra. As
+  // "10:00 AM" da confirmação, no relógio do lead do Texas, têm o mesmo número das 10 da conta, e o "Ok"
+  // dele movia a reunião para 1 h antes. Nas nossas falas a reunião vem nos dois relógios.
+  const daReuniao = reuniao && mesmoDia(reuniao, conta) ? relogioDoLead(reuniao, p.fusoLista, p.fusoLead) : null;
+  const semAReuniao = (hs: HoraDita[], nossaFala: boolean): HoraDita[] => {
+    if (!daReuniao) return hs;
+    const ehA = (x: HoraDita, r: Relogio) => x.leituras.includes(r.h) && x.min === r.min;
+    const citaAReuniao = nossaFala && hs.some((x) => ehA(x, daReuniao));
+    return hs.filter((x) => !ehA(x, daReuniao) && !(citaAReuniao && ehA(x, reuniao!)));
+  };
   const ofereceDia = (f: { t: string; base: Relogio }) => alvos.some((a) => citaODia(f.t, a, f.base));
-  const ofereceHora = (f: { t: string }) => horaBate(horasDitas(f.t.replace(/[,;]/g, " ")), alvos, true);
+  const ofereceHora = (f: { t: string }) => horaBate(semAReuniao(horasDitas(f.t.replace(/[,;]/g, " ")), true), alvos, true);
   const oferecido = falas.some((f) => ofereceDia(f) && ofereceHora(f));
   const ultimaOferta = falas.slice(0, 2).some((f) => ofereceDia(f) && ofereceHora(f));
 
   const citaDia = boas.some((o) => alvos.some((a) => citaODia(o, a, hoje)));
   const citaOutroDia = !citaDia && boas.some(citaAlgumDia);
-  const citaHora = boas.some((o) => horaBate(horasDitas(o), alvos, oferecido));
+  const citaHora = boas.some((o) => horaBate(semAReuniao(horasDitas(o), false), alvos, oferecido));
 
   // 1. Hora dita por ele, no dia que ele disse; sem dia dito, no dia da reunião
   //    que já existe ou num dia que a gente ofereceu (nunca num dia inventado).

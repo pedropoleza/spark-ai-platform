@@ -48,7 +48,7 @@ async function main() {
   let cfg: Linha = {}, conv: Linha = {}, contato: Linha = {}, livres: Record<string, { slots: string[] }> = {};
   let historico: Linha[] = [], log: Linha[] = [], mensagensDoLab: Linha[] = [], sessao: Linha = {};
   let passos: Passo[] = [], aoModelo: string[] = [], respostas: Linha[] = [];
-  let corpo = "", claimou = false, reunioes: Linha[] = [];
+  let corpo = "", claimou = false, reunioes: Linha[] = [], conversas: Linha[] = [];
   let putDoFuso: "ok" | "falha" | "mudo" = "ok";
 
   const proto = GHLClient.prototype as unknown as Record<string, (p: string, b?: Linha) => Promise<unknown>>;
@@ -60,7 +60,7 @@ async function main() {
       return Object.fromEntries(Object.entries(livres).map(([d, v]) => [d, { slots: v.slots.filter(dentro) }]).filter(([, v]) => (v as { slots: string[] }).slots.length > 0));
     }
     if (/\/conversations\/[^/]+\/messages/.test(p)) return { messages: { messages: historico } };
-    if (p.startsWith("/conversations/search")) return { conversations: [] };
+    if (p.startsWith("/conversations/search")) return { conversations: conversas };
     if (p.endsWith("/appointments")) return { events: reunioes };
     return {};
   };
@@ -109,7 +109,7 @@ async function main() {
       }
     } else if (metodo === "GET" || metodo === "HEAD") {
       // Os filtros de igualdade valem de verdade (ler o log sem contato ou sem sucesso aparece aqui).
-      rows = tabelas(tabela).filter((l) => [...url.searchParams].every(([k, v]) => !v.startsWith("eq.") || !(k in l) || String(l[k]) === v.slice(3)));
+      rows = tabelas(tabela).filter((l) => [...url.searchParams].every(([k, v]) => !(k in l) || (v.startsWith("eq.") ? String(l[k]) === v.slice(3) : !v.startsWith("gte.") || String(l[k]) >= v.slice(4))));
       if ((url.searchParams.get("order") || "").includes(".desc")) rows = [...rows].reverse();
       const limite = url.searchParams.get("limit");
       if (limite) rows = rows.slice(0, Number(limite));
@@ -152,8 +152,8 @@ async function main() {
     historico = []; log = []; mensagensDoLab = []; sessao = { id: "s1", agent_id: BRUNA, location_id: LOC, contact_id: C, collected_data: { ...p.dito } };
   };
   let n = 0;
-  const entra = (direction: string, body: string, quando: number) => {
-    historico.unshift({ id: `h${++n}`, direction, body, dateAdded: new Date(quando).toISOString(), messageType: "TYPE_WHATSAPP", source: "app" });
+  const entra = (direction: string, body: string, quando: number, source = "app") => {
+    historico.unshift({ id: `h${++n}`, direction, body, dateAdded: new Date(quando).toISOString(), messageType: "TYPE_WHATSAPP", source });
   };
   /** O que a conta já mandou: bolhas de 5 em 5 segundos a partir de `em`, no CRM e no laboratório. */
   const saiu = (em: string, ...bolhas: string[]) => bolhas.forEach((b, i) => {
@@ -450,6 +450,122 @@ async function main() {
     const r2 = (await noLab("sábado", undefined, falas.map((f) => ({ message: [f] })))).r;
     t("  e no laboratório igual", aoModelo.length === 2 && r2.response?.message?.join("|") === saida, { chamadas: aoModelo.length, r: r2 });
   }
+
+  console.log("\n10) H156: quem já tem reunião");
+  // Sexta às 2 da tarde do Texas (3 PM ET). A confirmação sai pela automação, no relógio dele, e a conta a copia no WhatsApp.
+  const { invalidateLeadHistoryCache } = await import("@/lib/queue/lead-history");
+  const SEXTA_15 = "2026-12-18T15:00:00-05:00", SEXTA_14 = "2026-12-18T14:00:00-05:00", SEXTA_19 = "2026-12-18T19:00:00-05:00";
+  const NO_CRM = [{ id: "ap7", calendarId: CAL, startTime: SEXTA_15, title: "Zoom - Ana", appointmentStatus: "confirmed" }];
+  const CONFIRMOU = "Olá Ana! Gostaria de confirmar nosso encontro agendado para: 12/18/2026 2:00 PM *no seu fuso horário!*";
+  const FECHOU = "Fechado, Ana! Sexta-feira, 12/18, às 2 da tarde no seu horário (3 PM ET). A confirmação chega por aqui.";
+  const EQUIPE_SEGURA = { ...LIGADO, handoff_policy: { enabled: true, skip_if_human_replied_within_minutes: 60 }, lead_history_config: { enabled: true, messages_count: 30, include_notes: false, include_opportunities: false, include_tags: false }, post_booking: { behavior: "continue_until_appointment", handoff_message: "", allow_reschedule: true } };
+  interface Cena { marcadas?: Linha[]; status?: string; marcouHa?: number; repetiuHa?: number; estado?: string; pausada?: boolean; semCopia?: boolean; livres?: typeof livres; config?: Linha }
+  const comReuniao = ({ marcadas = NO_CRM, status = "booked", marcouHa, repetiuHa, estado = "Texas", pausada, semCopia }: Cena = {}) => {
+    invalidateLeadHistoryCache(C); reunioes = marcadas; conversas = [{ id: "conv-1" }];
+    novo({ contato: { timezone: estado === "Texas" ? CT : ET }, dito: { state: estado }, status });
+    if (pausada) Object.assign(conv, { ai_paused_at: "2026-12-17T10:00:00.000Z", ai_paused_reason: "auto_pause:human_message" });
+    saiu("2026-12-17T14:00:00-05:00", FECHOU);
+    log.push({ agent_id: BRUNA, location_id: LOC, contact_id: C, action_type: "send_message", success: true, action_payload: { message: [FECHOU] }, created_at: "2026-12-17T19:00:00.000Z" });
+    for (const [ha, mode] of [[marcouHa, undefined], [repetiuHa, "idempotent_noop"]] as const)
+      if (ha) log.push({ agent_id: BRUNA, location_id: LOC, contact_id: C, action_type: "book_appointment", success: true, action_payload: { start_time: SEXTA_15, mode }, created_at: new Date(RealDate.parse("2026-12-17T14:10:00-05:00") - ha * 60_000).toISOString() });
+    entra("outbound", CONFIRMOU, RealDate.parse("2026-12-17T14:00:20-05:00"), "workflow");
+    if (!semCopia) saiu("2026-12-17T14:00:22-05:00", CONFIRMOU);
+  };
+  const daIa = (message: string[], start_time?: string, type = "book_appointment"): Linha => ({ message, conversation_status: "booked", actions: start_time ? [{ type, start_time, calendar_id: CAL, title: "Zoom - Ana" }] : [] });
+  const noDia = (hora: string, et: string) => `Ana, sua reunião está marcada para sexta-feira, 18 de dezembro, às ${hora} no seu horário (${et} ET).`;
+  const [CERTA, ERRADA] = [noDia("2 da tarde", "3 PM"), noDia("1 da tarde", "2 PM")];
+  const SAI = CERTA.replace("sexta-feira, 18 de dezembro", "amanhã, 12/18"), TROCADA = "Deixa eu confirmar esse horário na agenda e já te retorno pra fechar, tá? 🙏";
+  // Agenda que aceita vários por horário (Alves Cury): o da reunião continua livre.
+  const VARIOS = { ...AGENDA, ...dia("2026-12-18", ["09:00", "10:00", "14:00", "15:00", "19:00"]) };
+  const comOk = async (texto: string, ia: Linha | Linha[], p: Cena = {}) => {
+    comReuniao(p);
+    const antes = log.length, config = { ...EQUIPE_SEGURA, ...p.config };
+    const r = await turno("2026-12-17T14:10:00-05:00", texto, ia, { config, livres: p.livres });
+    const APTS = "/calendars/events/appointments", agenda = passos.filter((s) => s.p.startsWith(APTS)).map((s) => `${s.m}${s.p.slice(APTS.length)} ${s.b?.startTime ?? ""}`);
+    const registro = log.slice(antes).filter((l) => /appointment|false_booking|should_respond/.test(String(l.action_type))).map((l) => `${l.action_type}:${(l.action_payload as Linha)?.mode ?? ""}`);
+    comReuniao(p); cfg = { ...base, ...config };
+    const l = await noLab(texto, undefined, [ia].flat());
+    return { ...r, agenda, registro, lab: { prompt: l.prompt, saiu: l.r.response?.message?.join("|"), acoes: l.r.response?.actions?.map((x) => x.start_time), erros: l.erros, erro: l.r.error } };
+  };
+  type Visto = Awaited<ReturnType<typeof comOk>>;
+  const ver = (x: Visto) => ({ enviadas: x.enviadas, agenda: x.agenda, registro: x.registro, chamadas: x.chamadas, erros: x.erros, lab: { ...x.lab, prompt: undefined } });
+  const saiuNosDois = (x: Visto, texto: string) => x.enviadas.join("|") === texto && x.lab.saiu === texto;
+  const LINHA = "ESTE LEAD JÁ TEM REUNIÃO: sexta-feira, 18 de dezembro, às 2 da tarde no seu horário (3 PM ET).";
+  {
+    const r = await comOk("Ok", daIa([ERRADA], SEXTA_14));
+    t("🔴 'Ok' 10 minutos depois da confirmação: a IA responde", r.chamadas === 1, ver(r));
+    const anotada = CONFIRMOU.replace("2:00 PM", "2:00 PM CT (3:00 PM ET)");
+    t("🔴 lê a reunião ao lado da lista e a confirmação com o fuso, na produção e no laboratório", [r.prompt, r.lab.prompt].every((p) => p.includes(LINHA) && p.includes(anotada)), r.prompt.match(/ESTE LEAD JÁ[^\n]*|Olá Ana![^\n]*/g));
+    t("🔴 a hora errada sai certa, e a reunião não muda, nos dois", saiuNosDois(r, SAI) && r.agenda.length === 0 && r.lab.acoes?.length === 0, ver(r));
+    const soTexto = await comOk("Ok", daIa([ERRADA]));
+    t("🔴 e sem ação nenhuma também", saiuNosDois(soTexto, SAI), ver(soTexto));
+  }
+  {
+    const r = await comOk("👍", daIa([CERTA]));
+    t("🔴 'está marcada' sem agendar nada: é verdade, e sai", saiuNosDois(r, SAI) && r.registro.length === 0, ver(r));
+    const semReuniao = await comOk("👍", daIa([ERRADA]), { marcadas: [], status: "active" });
+    t("e sem reunião nenhuma, continua trocada", saiuNosDois(semReuniao, TROCADA) && semReuniao.registro.join() === "false_booking_claim_blocked:", ver(semReuniao));
+    const SEM_HORA = "Tá confirmado, Ana!";
+    t("🔴 'tá confirmado' sem hora, para um 👍: sai", saiuNosDois(await comOk("👍", daIa([SEM_HORA])), SEM_HORA));
+    t("🔴 e para quem pediu outro dia: troca", saiuNosDois(await comOk("dia 30 então", daIa([SEM_HORA])), TROCADA));
+    const florida = await comOk("Ok", daIa(["Sua reunião está marcada para sexta-feira, 18 de dezembro, às 3 da tarde."]), { estado: "Florida" });
+    t("🔴 lead no fuso da conta, sem fuso no texto: sai", saiuNosDois(florida, "Sua reunião está marcada para amanhã, 12/18, às 3 da tarde."), ver(florida));
+    const semEstado = await comOk("Ok", daIa(["Sua reunião está marcada para sexta-feira, 18 de dezembro, às 3 da tarde."]), { estado: "" });
+    t("🔴 e lead sem estado conhecido: vale a hora da conta", saiuNosDois(semEstado, "Sua reunião está marcada para amanhã, 12/18, às 3 da tarde."), ver(semEstado));
+  }
+  {
+    // Jussara, 08/11 e 20/12: quem marcou foi o lead, pelo link, no meio da conversa. A hora sumiu da lista porque é a dele.
+    const PELO_LINK: Cena = { status: "active", estado: "Florida", semCopia: true };
+    for (const [texto, falas] of [
+      ["Sim, confirmado.", ["Sua reunião já tá marcada pra sexta, 18 de dezembro, às 3 PM (ET) 🎉"]],
+      ["Não", ["Perfeito, Ana 😊", "Você já tem uma reunião marcada pra sexta-feira, 18 de dezembro, às 3 da tarde (ET)"]],
+      ["Perfeito !", ["Combinado, te espero na sexta, 18 de dezembro, às 3 PM (ET)", "Enquanto isso, me fala: qual ano você nasceu?"]],
+    ] as Array<[string, string[]]>) {
+      const r = await comOk(texto, daIa(falas), PELO_LINK), sai = falas.join("|").replace(/sexta(?:-feira)?, 18 de dezembro/, "amanhã, 12/18");
+      t(`🔴 marcou pelo link e disse "${texto}": sai a reunião dele, sem refazer nem oferecer outra`, r.chamadas === 1 && r.agenda.length === 0 && saiuNosDois(r, sai), ver(r));
+    }
+    const outra = await comOk("Não", [daIa(["Tenho sexta, 18 de dezembro, às 4 PM (ET)."]), daIa(["Combinado!"])], PELO_LINK);
+    t("e hora que não é a dele nem está livre: refaz, como sempre", outra.chamadas === 2, ver(outra));
+  }
+  {
+    for (const tipo of ["book_appointment", "reschedule_appointment"]) {
+      const r = await comOk("Ok", daIa([CERTA], SEXTA_15, tipo), { livres: VARIOS });
+      t(`🔴 repetiu a reunião que existe (${tipo}): nada na agenda, e a frase sai`, r.agenda.length === 0 && saiuNosDois(r, SAI) && r.registro.join() === `${tipo}:idempotent_noop`, ver(r));
+    }
+    // O CRM ainda não devolve a que a IA acabou de marcar. A conversa pode nem ter ficado como "booked".
+    const NOVA = { marcadas: [], marcouHa: 9, livres: VARIOS, status: "active" };
+    const nova = await comOk("Ok", daIa([CERTA], SEXTA_15), NOVA), movida = await comOk("Ok", daIa([ERRADA], SEXTA_14), NOVA);
+    t("🔴 marcada há 9 minutos e ainda fora do CRM: não vira a segunda", nova.agenda.length === 0 && nova.enviadas.join("|") === SAI && nova.prompt.includes(LINHA), ver(nova));
+    t("🔴 nem com a hora errada", movida.agenda.length === 0 && movida.enviadas.join("|") === SAI, ver(movida));
+    const [velha, repetida] = [await comOk("Ok", daIa(["Combinado!"]), { ...NOVA, marcouHa: 16 }), await comOk("Ok", daIa(["Combinado!"]), { ...NOVA, marcouHa: 16, repetiuHa: 5 })];
+    t("depois de 15 minutos vale o CRM, mesmo que a IA tenha repetido no meio", ![velha, repetida].some((x) => x.prompt.includes("JÁ TEM REUNIÃO")) && velha.chamadas + repetida.chamadas === 2, [ver(velha), ver(repetida)]);
+  }
+  {
+    const r = await comOk("Pode ser às 6 da tarde?", daIa([noDia("6 da tarde", "7 PM")], SEXTA_19, "reschedule_appointment"));
+    t("pediu outra hora: a reunião muda, com o texto da IA", r.agenda.join() === `put/ap7 ${SEXTA_19}` && r.enviadas[0]?.includes("às 6 da tarde no seu horário (7 PM ET)") && r.lab.acoes?.join() === SEXTA_19, ver(r));
+    // Duas reuniões, e a IA diz qual delas vai para a hora da outra: aí é mudança mesmo.
+    const OUTRA = { id: "REUNIAODASSETE000001", calendarId: CAL, startTime: SEXTA_19, title: "Zoom 2", appointmentStatus: "confirmed" };
+    const ia = { ...daIa(["Combinado, Ana!"]), actions: [{ type: "reschedule_appointment", start_time: SEXTA_15, appointment_id: OUTRA.id, calendar_id: CAL }] };
+    const duas = await comOk("junta as duas às 2 da tarde", ia, { marcadas: [...NO_CRM, OUTRA], livres: VARIOS });
+    t("com o id da reunião na ação, muda aquela", duas.agenda.join() === `put/${OUTRA.id} ${SEXTA_15}`, ver(duas));
+  }
+  {
+    const r = await comOk("quero remarcar", daIa(["Sem problema! Qual dia fica melhor?"]), { pausada: true, config: { reschedule_after_handoff: true } });
+    t("🔴 pediu para remarcar com a conversa nas mãos da equipe (H103), 10 minutos depois da confirmação: a IA atende, só com o texto desse modo", r.chamadas === 1 && r.prompt.includes("### MODO REMARCAÇÃO") && !r.prompt.includes("JÁ TEM REUNIÃO"), ver(r));
+  }
+  {
+    // No laboratório, a reunião é a que a própria sessão marcou, com o offset que o executor gravaria (H66).
+    comReuniao({ marcadas: [] }); cfg = { ...base, ...EQUIPE_SEGURA }; livres = VARIOS;
+    mensagensDoLab.push({ session_id: "s1", role: "agent", content: FECHOU, metadata: { actions: [{ type: "book_appointment", start_time: "2026-12-18T15:00:00-03:00" }] }, created_at: "2026-12-17T19:05:00.000Z" });
+    const l = await noLab("Ok", undefined, [daIa([ERRADA])]);
+    t("no laboratório, vale a reunião marcada na sessão", l.prompt.includes(LINHA) && l.r.response?.message?.join("|") === SAI, { linha: l.prompt.match(/ESTE LEAD JÁ[^\n]*/)?.[0], r: l.r });
+  }
+  {
+    comReuniao(); entra("outbound", "Oi Ana, aqui é o Marcos. Amanhã a gente se fala!", RealDate.parse("2026-12-17T14:05:00-05:00"));
+    const r = await turno("2026-12-17T14:10:00-05:00", "Ok", daIa([CERTA]), { config: EQUIPE_SEGURA });
+    t("🔴 alguém da equipe escreveu há 5 minutos: a IA continua esperando", r.chamadas === 0 && r.enviadas.length === 0, { chamadas: r.chamadas, enviadas: r.enviadas });
+  }
+  reunioes = []; conversas = []; invalidateLeadHistoryCache(C);
 
   console.log(`\n${ok} ok · ${fail} falhas`);
   process.exit(fail > 0 ? 1 : 0);

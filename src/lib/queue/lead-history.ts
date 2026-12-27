@@ -21,7 +21,7 @@ import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { LIMITE_DA_LEITURA_MS } from "@/lib/ghl/crm-fora";
 import { withDeadline } from "@/lib/utils/deadline";
 import { isHumanOutboundSource, isChatMessageType } from "@/lib/ghl/message-sources";
-import { isAiEcho, extractAiSentTexts, extractAiSentIds, hasUnfilledMergeField } from "@/lib/queue/human-takeover";
+import { isAiEcho, extractAiSentTexts, extractAiSentIds, hasUnfilledMergeField, ehEspelhoDeEnvio } from "@/lib/queue/human-takeover";
 import { createAdminClient } from "@/lib/supabase/admin";
 import type { LeadContext, LeadHistoryConfig } from "@/types/agent";
 import { extrairFormularioDoLead } from "@/lib/queue/lead-form";
@@ -380,7 +380,11 @@ export async function loadLeadHistory(
         // humano) e não derruba o resto do histórico já carregado do GHL.
       }
     }
-    const lastHumanOutbound = recent_messages.find((m) => isHumanOutboundMessage(m, aiTexts, aiIds));
+    // H156 (Alves Cury): o lembrete e a confirmação da reunião chegam duas vezes, a automação e a cópia
+    // que o SMS da conta faz no WhatsApp ("app", sem usuário). A cópia não é gente.
+    const lastHumanOutbound = recent_messages.find(
+      (m) => isHumanOutboundMessage(m, aiTexts, aiIds) && !ehEspelhoDeEnvio(m, recent_messages, { soDeAutomacao: true }),
+    );
     const lastInbound = recent_messages.find((m) => m.direction === "inbound");
 
     // Notas

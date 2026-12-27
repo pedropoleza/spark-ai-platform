@@ -23,7 +23,7 @@
  * Depois disso o modelo ainda pode ficar em silêncio se a mensagem não for
  * sobre a reunião: o detector erra pra mais de propósito, quem fecha é o turno.
  */
-import { classifyLastOutbound, type LastOutboundForClassify } from "@/lib/queue/human-takeover";
+import { classifyLastOutbound, ehEspelhoDeEnvio, type LastOutboundForClassify } from "@/lib/queue/human-takeover";
 import { isChatMessageType } from "@/lib/ghl/message-sources";
 import type { AIAction } from "@/types/ai";
 
@@ -410,6 +410,9 @@ export interface MensagemDoHistorico extends LastOutboundForClassify {
  * Instante da última saída HUMANA da conversa: percorre as saídas de chat da
  * mais nova pra mais velha e usa o MESMO classificador do F52 (eco da IA por id
  * e texto, automação, merge field quebrado, mídia nossa).
+ *
+ * H156: a cópia que a conta faz do lembrete no WhatsApp não é gente. Sem isso, quem respondia
+ * ao lembrete pedindo para remarcar esbarrava em "humano ativo".
  */
 export function ultimaSaidaHumanaEm(
   mensagens: MensagemDoHistorico[],
@@ -425,7 +428,7 @@ export function ultimaSaidaHumanaEm(
       sentIds: ia.ids,
       ourMediaAtIso: ia.midiaNossaEm,
     });
-    if (isHuman) return m.dateAdded ? String(m.dateAdded) : null;
+    if (isHuman && !ehEspelhoDeEnvio(m, mensagens)) return m.dateAdded ? String(m.dateAdded) : null;
   }
   return null;
 }
