@@ -20,7 +20,8 @@ import {
   type MensagemDoHistoricoGhl,
 } from "../src/lib/queue/human-takeover";
 import { computeContactDrivingState } from "../src/lib/agents/contact-controls";
-import { esperaDepoisDaEquipeMin, type HandoffPolicy } from "../src/types/agent";
+import { evaluateShouldRespond } from "../src/lib/queue/should-respond";
+import { DEFAULT_HANDOFF_POLICY, esperaDepoisDaEquipeMin, type HandoffPolicy, type LeadContext } from "../src/types/agent";
 import { updateAgentConfigSchema } from "../src/lib/utils/validation";
 import { buildConfigPayload, makeSeed } from "../src/app/hub/agents/[agentId]/config-payload";
 
@@ -189,6 +190,18 @@ const politica = (p: Partial<HandoffPolicy>) => ({ handoff_policy: p as HandoffP
   const marilze = conversa("Marilze");
   ok("a IA nunca falou e a equipe conversa (Marilze): também espera", decide(marilze.msgs, marilze.agora, { esperaMin: 60 }).equipeHaMin !== null);
   ok("modo estrito (Jussara) continua definitivo", decide(msgs, equipe + min(1), { enviosDaIa, esperaMin: 60, estrito: true }).motivo === "auto_pause:human_message:team_contact");
+
+  // O outro silêncio de 60 min (should-respond) avisava o dono a cada turno: "Você respondeu há pouco...".
+  const lead = { last_human_outbound_at: "2026-12-18T21:16:47Z", recent_messages: [], opportunities: [], notes: [] } as unknown as LeadContext;
+  const outro = (texto: string, resume_after_human_silence?: boolean) =>
+    evaluateShouldRespond(lead, texto, { ...DEFAULT_HANDOFF_POLICY, enabled: true, resume_after_human_silence }, "2026-12-18T21:26:47Z");
+  const semAviso = outro("60 anos eu, ele 60", true);
+  ok("com a espera, o outro silêncio também não avisa ninguém", semAviso.decision === "skip" && semAviso.notify_rep === false, semAviso);
+  const comAviso = outro("60 anos eu, ele 60");
+  ok("sem a espera, ele avisa como sempre", comAviso.decision === "skip" && comAviso.notify_rep === true, comAviso);
+  lead.last_human_outbound_at = null;
+  const pediu = outro("quero falar com alguém da equipe", true);
+  ok("o lead pediu uma pessoa: o aviso vai, com ou sem a espera", pediu.decision === "skip" && pediu.notify_rep === true, pediu);
 }
 
 // ---------------------------------------------------------------------------

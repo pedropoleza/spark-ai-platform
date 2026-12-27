@@ -2135,7 +2135,8 @@ min de silêncio depois de agendar). Consertar faz a IA falar mais depois do age
   não aparece. Seriam 12 buscas em 60 dias na frota. Se falhar, decide com as 20.
 - **Pausa que passa sozinha** (`handoff_policy.resume_after_human_silence`, opt-in, ausente em todos os agentes): a IA espera
   os minutos de `skip_if_human_replied_within_minutes` depois da última mensagem da equipe e volta a responder. Não grava
-  pausa e não avisa ninguém, porque não há o que religar. No log é `should_respond_skip` com `equipe_conversando:Nmin`. As
+  pausa e não avisa ninguém, porque não há o que religar; o outro silêncio de 60 min (`human_replied_recently`) também para
+  de avisar. O aviso de "o lead pediu uma pessoa" continua. No log é `should_respond_skip` com `equipe_conversando:Nmin`. As
   "mensagens que pausam o bot" continuam pausando de vez.
 - **O que o lead escreve durante a espera não é respondido depois dela.** Nos 27 turnos de lead assim, a equipe voltou em
   25, e nos outros 2 não havia pergunta. Responder uma hora depois seria, quase sempre, responder um "Ok".
@@ -2144,7 +2145,8 @@ min de silêncio depois de agendar). Consertar faz a IA falar mais depois do age
 
 **Fica de fora:** a entrada por gatilho nosso em cima da equipe; o modo estrito (H105), que continua definitivo; e a chave na
 tela, que hoje é gravada direto na configuração (salvar o agente a preserva). A IA também não ouve o áudio que a equipe manda:
-depois da espera, ela continua só pelo que está escrito.
+depois da espera, ela continua só pelo que está escrito. E o e-mail automático do calendário, que sai com o usuário da conta,
+segue contando como a equipe: em 60 dias decidiu 1 das 106 pausas pelo histórico, e ali a equipe tinha marcado a reunião à mão.
 
-**Testes:** `scripts/test-h154-equipe-na-conversa.ts` (68), com as 7 conversas reais sem o texto. Tirar do código, um a um, 35
-pedaços: os testes pegam os 35. A regra nova rodada sobre as 616 entradas reais não calou ninguém que devia ser atendido.
+**Testes:** `scripts/test-h154-equipe-na-conversa.ts` (71), com as 7 conversas reais sem o texto. Tirar do código, um a um, 37
+pedaços: os testes pegam os 37. A regra nova rodada sobre as 616 entradas reais não calou ninguém que devia ser atendido.
