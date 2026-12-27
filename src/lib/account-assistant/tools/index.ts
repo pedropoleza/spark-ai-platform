@@ -45,6 +45,8 @@ import { TASK_ORCHESTRATOR_TOOLS } from "./task-orchestrator";
 import { isTaskOrchestratorEnabled } from "../task-orchestrator/config";
 // Resumos de reunião Fathom via Spark OS (H77, caso Guilherme 2026-08-14).
 import { MEETING_SUMMARY_TOOLS } from "./meetings";
+// "retoma a IA com X": a frase que o aviso de pausa manda o rep responder (H153).
+import { LEAD_AI_TOOLS } from "./lead-ai";
 
 const ALL_ENTRIES: ToolEntry[] = [
   ...CONTACTS_TOOLS,
@@ -67,6 +69,7 @@ const ALL_ENTRIES: ToolEntry[] = [
   ...FOLLOWUP_TOOLS,
   ...PRESENTATION_TOOLS,
   ...MEETING_SUMMARY_TOOLS,
+  ...LEAD_AI_TOOLS,
   // Gated: só expõe as tools do acompanhamento guiado quando a feature tá ligada.
   ...(isGuidedOutreachEnabled() ? GUIDED_OUTREACH_TOOLS : []),
   // Gated: campanhas em grupo só aparecem com GROUP_CAMPAIGNS_ENABLED (default OFF).
@@ -281,6 +284,8 @@ export async function executeTool(
     result.code !== "duplicate_contact" &&
     // H52 (2026-07-17): idem pro dedup de appointment (confirm duplo do Caua).
     result.code !== "duplicate_appointment" &&
+    // H153: "essa IA não pode voltar porque..." também é o bot acertando.
+    result.code !== "lead_ai_refused" &&
     !result.message?.includes("não encontrado") &&
     !result.message?.includes("not found") &&
     !result.message?.includes("Nenhum") &&

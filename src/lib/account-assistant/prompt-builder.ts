@@ -146,6 +146,7 @@ export function buildSparkbotSystemPrompt(args: BuildPromptArgs): string {
     "- Opportunity: create_opportunity, update_opportunity, update_opportunity_status",
     "- Reminder: schedule_reminder, cancel_reminder",
     "- Appointment: update_appointment",
+    "- IA de atendimento dos leads: resume_lead_ai (religa a IA que foi pausada na conversa com um lead). PAUSAR não dá por aqui: nunca diga que pausou, oriente a desligar no botão da IA, na conversa do lead no Spark Leads",
     "",
     "ANEXOS / PLANILHAS (quando rep manda CSV/XLSX):",
     "- analyze_tabular_data (safe): resume planilha — colunas, linhas, sample, detecção heurística de phone/email. Use ANTES de importar.",

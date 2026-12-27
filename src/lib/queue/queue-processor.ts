@@ -2330,6 +2330,10 @@ async function processGroup(
     (config as { auto_pause_on_human_message?: boolean }).auto_pause_on_human_message === true;
   const equipeTiraIa =
     (config as { skip_if_team_contacted?: boolean | null }).skip_if_team_contacted === true;
+  // Quando alguém devolveu a conversa pra IA à mão (GU-6). O gate de "humano
+  // respondeu há pouco", mais abaixo, usa o mesmo valor (H153).
+  let freshResumedAt: string | null =
+    (convState as { ai_resumed_at?: string | null })?.ai_resumed_at ?? null;
   if (
     (autoPauseLigado || equipeTiraIa) &&
     !convState?.ai_paused_at &&
@@ -2360,8 +2364,6 @@ async function processGroup(
     // stale (ai_resumed_at antigo/null) → re-pausaríamos e desfaríamos o
     // resume manual silenciosamente. Re-lê ai_resumed_at FRESCO agora, no
     // último instante antes de decidir. Read único indexado, fail-soft.
-    let freshResumedAt: string | null =
-      (convState as { ai_resumed_at?: string | null })?.ai_resumed_at ?? null;
     try {
       const { data: freshState } = await supabase
         .from("conversation_state")
@@ -2965,7 +2967,7 @@ async function processGroup(
 
   // Handoff gate: avalia DEPOIS de carregar histórico (precisa contexto).
   if (handoffPol.enabled && leadHistory) {
-    const decision = evaluateShouldRespond(leadHistory, group.aggregatedBody, handoffPol);
+    const decision = evaluateShouldRespond(leadHistory, group.aggregatedBody, handoffPol, undefined, freshResumedAt);
     // H103: no modo remarcação a janela de "humano conduzindo" já foi aplicada
     // na confirmação (mesmo `skip_if_human_replied_within_minutes`), e o humano
     // que pausou a conversa É o motivo de a IA estar aqui. "Lead pediu humano"

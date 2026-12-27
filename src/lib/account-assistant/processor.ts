@@ -930,7 +930,7 @@ export async function processIncoming(input: ProcessInput): Promise<ProcessOutpu
   //     honestidade. NUNCA re-executa — não duplica ação de cliente em andamento.
   // Roda ANTES do billing pra os tokens do re-run entrarem na cobrança.
   if (result.text) {
-    const coherence = analyzeCoherence(result.text, result.tool_calls as ToolCallRecord[]);
+    const coherence = analyzeCoherence(result.text, result.tool_calls as ToolCallRecord[], toolCtx.repMessage);
     if (!coherence.coherent) {
       const toolNames = result.tool_calls.map((tc) => tc.name);
       for (const v of coherence.violations) {
@@ -1014,7 +1014,7 @@ export async function processIncoming(input: ProcessInput): Promise<ProcessOutpu
           // Recheck contra a UNIÃO das tools (turno original + re-run): cobre
           // 'rerun' (write nova) e 'rewrite' (write já feita no turno original).
           const combined = [...result.tool_calls, ...rerun.tool_calls];
-          const recheck = analyzeCoherence(rerun.text, combined as ToolCallRecord[]);
+          const recheck = analyzeCoherence(rerun.text, combined as ToolCallRecord[], toolCtx.repMessage);
           // O re-run pode sair coerente e ainda assim não servir: se ele
           // RESPONDEU à diretiva interna em vez de falar com o rep, o que chega
           // no WhatsApp é contabilidade de tool call. Ver leaksInternalCheck.
