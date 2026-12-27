@@ -2139,5 +2139,9 @@ no sábado depois das 2") e a hora ("só consigo depois das 7 da noite"). O que 
 
 **Fica de fora:** oferecer domingo. A IA só usa os horários que a conta abre na agenda.
 
-**Testes:** `scripts/test-h152-so-pode-no-domingo.ts` (125, com as falas reais). No laboratório, com a agenda e o modelo
-reais, a mesma conversa levou à segunda nas 3 rodadas do código anterior e em nenhuma das 7 do novo.
+**Testes:** `scripts/test-h152-so-pode-no-domingo.ts` (125, com as falas reais). No laboratório, com a agenda real, a mesma
+conversa levou à segunda nas 3 rodadas do código anterior e em nenhuma das 7 do novo.
+
+**Correção (27/12):** quem respondeu nesse laboratório foi o reserva (`gpt-4.1-mini`), não o Claude que atende os leads. A
+chave de testes da máquina estava vencida (401) e a cadeia de reserva assumiu sem aparecer na saída. As regras são código e
+não mudam com o modelo, mas o texto que o Claude escreve com elas ainda não foi visto: repetir a conversa com ele.
