@@ -89,6 +89,7 @@ function coerceActionStartTime(
   }
 }
 import { aplicarGuardaDeConfirmacao, claimsBooking } from "@/lib/ai/booking-guard";
+import { confirmaReuniaoQueExiste } from "@/lib/queue/hora-da-reuniao";
 import type { AIAction, AIResponse } from "@/types/ai";
 
 // Delay curto entre mensagens (max 1.5s para não causar timeout no serverless)
@@ -141,6 +142,13 @@ interface ExecutionContext {
   timezone?: string;
   /** H115: fuso do lead, quando conhecido e diferente: a confirmação sai no horário dele. */
   fusoLead?: string;
+  /**
+   * H156: as reuniões futuras que o lead já tem (ISO). Repetir a hora de uma delas não mexe na agenda, e
+   * "está marcada" sobre ela é verdade. Ausente = comportamento de sempre.
+   */
+  reunioesDoLead?: readonly string[];
+  /** H156: o que o lead escreveu neste turno (sem o texto citado). */
+  mensagemDoLead?: string;
   /** H119: teto de bolhas do agente (`personality.max_bubbles`). */
   maxBolhas?: number | null;
   /** H134: "us" = data mês/dia e "hoje"/"amanhã" na saída (`personality.date_format`). */
@@ -351,11 +359,18 @@ export async function executeActions(
   // string ambígua o desarmou. Este guarda não classifica nada: olha o FATO —
   // houve booking bem-sucedido neste turno? Se não, a afirmação não sai.
   // Mesmo princípio do H41 ("só afirmar o count real") e do H50 (booked_label).
-  const guardaConfirm = aplicarGuardaDeConfirmacao(messages, {
-    afirmaAgendamento: messages.some(claimsBooking),
-    tentouAgendar,
-    agendouComSucesso,
-  });
+  const guardaConfirm = aplicarGuardaDeConfirmacao(
+    messages,
+    { afirmaAgendamento: messages.some(claimsBooking), tentouAgendar, agendouComSucesso },
+    (bolha) =>
+      confirmaReuniaoQueExiste(bolha, {
+        reunioes: ctx.reunioesDoLead ?? [],
+        mensagemDoLead: ctx.mensagemDoLead ?? "",
+        fusoLista: ctx.timezone || "America/New_York",
+        fusoLead: ctx.fusoLead ?? null,
+        agora: new Date(),
+      }),
+  );
   if (guardaConfirm.bloqueou) {
     messages = guardaConfirm.mensagens;
     console.warn(
@@ -595,6 +610,18 @@ export async function executeActions(
   return { enviou, agendouComSucesso, bookedStartIso };
 }
 
+/**
+ * H156: a ação repete a hora de uma reunião que o lead já tem? Não é agendar. Em agenda que aceita vários por
+ * horário o slot segue livre e o guard H58 não barra: a repetição virava atualização (a confirmação sai de
+ * novo) ou, enquanto o CRM não devolve a primeira, uma segunda reunião. Com `appointment_id` é mudança
+ * daquela, e segue o caminho normal.
+ */
+function jaTemEstaReuniao(action: AIAction, ctx: ExecutionContext): boolean {
+  if (action.appointment_id || !ctx.reunioesDoLead?.some((iso) => isSameSlotInstant(iso, action.start_time))) return false;
+  Object.assign(action, { mode: "idempotent_noop", noop_source: "reunioes_do_lead" });
+  return true;
+}
+
 async function executeAction(
   client: GHLClient,
   action: AIAction,
@@ -661,6 +688,7 @@ async function executeAction(
       // H66: offset do ISO corrigido pro fuso da conta ANTES do guard (caso
       // +1 267 746: LLM falou "1 PM ET" e emitiu -03:00 → agenda 1h deslocada).
       coerceActionStartTime(action, ctx, "BookAppointment");
+      if (jaTemEstaReuniao(action, ctx)) break;
       // H58: start_time TEM que ser um slot real do turno (bloqueia booking
       // fantasma/fuso trocado; o throw cai em isBookingConflictError → o lead
       // recebe a correção, não uma falsa confirmação).
@@ -779,6 +807,7 @@ async function executeAction(
     case "reschedule_appointment":
       // H66: mesma correção de offset do book (o caso real foi num reschedule).
       coerceActionStartTime(action, ctx, "RescheduleAppointment");
+      if (jaTemEstaReuniao(action, ctx)) break;
       // H58: reagendamento passa pelo MESMO guard de slot real (lição H42).
       {
         const reslotCheck = validateBookingSlot(action.start_time, ctx.offeredSlotsIso);

@@ -162,18 +162,24 @@ export function decidirConfirmacao(estado: EstadoDoTurno): DecisaoConfirmacao {
  * Aplica a decisão às bolhas: troca APENAS as que afirmam agendamento e mantém
  * o resto do turno (o agente costuma mandar link/instrução em bolhas separadas
  * — apagar tudo seria pior que o bug).
+ *
+ * `jaExiste` (H156): a bolha fala da reunião que o lead JÁ TEM. "Está marcada" ali é verdade, mesmo sem
+ * agendar neste turno. Sem isso quem tinha reunião ouvia "deixa eu confirmar esse horário na agenda":
+ * 7 dos 11 bloqueios de 28/10 a 27/12/2026 (Jussara, Alves Cury). Agendamento que falhou não conta.
  */
 export function aplicarGuardaDeConfirmacao(
   mensagens: string[],
   estado: EstadoDoTurno,
+  jaExiste: (bolha: string) => boolean = () => false,
 ): { mensagens: string[]; bloqueou: boolean; motivo?: MotivoBloqueio } {
+  const falsa = (m: string) => claimsBooking(m) && (estado.tentouAgendar || !jaExiste(m));
   const decisao = decidirConfirmacao(estado);
   if (decisao.liberado || !decisao.substituto) {
     return { mensagens, bloqueou: false };
   }
   let trocou = false;
   const saida = mensagens.map((m) => {
-    if (!claimsBooking(m)) return m;
+    if (!falsa(m)) return m;
     trocou = true;
     return decisao.substituto!;
   });

@@ -5,7 +5,7 @@ import { createServerClient } from "@/lib/supabase/server";
 import { GHLClient } from "@/lib/ghl/client";
 import { buildSystemPrompt, buildRuntimeContext, buildResponseJsonSchema } from "@/lib/ai/sales-prompt-builder";
 import { formatAvailableSlots, filterSlotsToBusinessHours } from "@/lib/ai/slots-format";
-import { extractSlotIsoList } from "@/lib/ai/slot-guard";
+import { coerceStartTimeToTimezone, extractSlotIsoList } from "@/lib/ai/slot-guard";
 import { aplicarGuardasDeAgenda } from "@/lib/queue/agenda-guard";
 import { agruparFalas } from "@/lib/queue/escolha-de-horario";
 import { agendaComAusencia, juntarFalas, type AgendaComAusencia } from "@/lib/queue/ausencia-io";
@@ -26,6 +26,8 @@ import { lerTokenMarina } from "@/lib/marina-lab/auth";
 import { lerTokenAlves } from "@/lib/alves-lab/auth";
 import { slotWindowDays } from "@/lib/queue/slot-window";
 import { antecedenciaMinima, filtrarAntecedencia, ofereceQuantoAntes } from "@/lib/queue/quanto-antes";
+import { anotarHoraDaReuniao, confirmaReuniaoQueExiste, reunioesFuturas } from "@/lib/queue/hora-da-reuniao";
+import { aplicarGuardaDeConfirmacao, claimsBooking } from "@/lib/ai/booking-guard";
 import { horariosJaOferecidos, montarQuantoAntes } from "@/lib/queue/slot-offer-guard";
 import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, type FusoDaConversa, type LugarDoLead } from "@/lib/queue/fuso-do-contato";
 import { aplicarGuardaDeDataLead } from "@/lib/queue/lead-day-guard";
@@ -539,16 +541,17 @@ export async function POST(request: NextRequest) {
 
   // H129: o laboratório não grava reunião, então a "marcada" é o último agendamento desta
   // sessão (ou a real do contato escolhido para o teste).
-  const reuniaoMarcadaTeste = (() => {
-    const futura = (iso: string | null | undefined) => !!iso && Date.parse(iso) > Date.now();
-    const real = leadHistoryTeste?.reunioes?.find((r) => futura(r.inicioIso));
-    if (real) return { inicioIso: real.inicioIso };
+  const reunioesTeste = (() => {
+    const reais = reunioesFuturas(leadHistoryTeste?.reunioes);
+    if (reais.length > 0) return reais;
     const daSessao = [...priorMessages]
       .reverse()
       .flatMap((m) => ((m.metadata as { actions?: Array<{ type?: string; start_time?: string }> } | null)?.actions || []))
-      .find((a) => (a.type === "book_appointment" || a.type === "reschedule_appointment") && futura(a.start_time));
-    return daSessao?.start_time ? { inicioIso: daSessao.start_time } : null;
+      .find((a) => (a.type === "book_appointment" || a.type === "reschedule_appointment") && !!a.start_time);
+    // O offset do modelo não vale (H66): fica o que o executor gravaria.
+    return daSessao ? reunioesFuturas([{ inicioIso: coerceStartTimeToTimezone(daSessao.start_time, locationTz, offeredSlotsIsoTeste).iso }]) : [];
   })();
+  const reuniaoMarcadaTeste = reunioesTeste[0] ?? null;
 
   // H140: as 2 opções mais próximas (paridade com o processor; aqui não existe turno de remarcação).
   const quantoAntesTeste = quantoAntesLigadoTeste
@@ -587,6 +590,7 @@ export async function POST(request: NextRequest) {
     fusoLead: fusoLeadTeste,
     formatoData: formatoDataDoAgente(config.personality),
     quantoAntes: quantoAntesTeste,
+    reuniaoMarcada: reuniaoMarcadaTeste,
     comoProporLab,
     ausenciaLead: agendaAusenciaTeste
       ? { rotulo: agendaAusenciaTeste.rotulo || null, semVolta: agendaAusenciaTeste.semVolta }
@@ -601,6 +605,8 @@ export async function POST(request: NextRequest) {
   const systemPrompt = buildSystemPrompt(promptCtx);
   const runtimeContext = buildRuntimeContext(promptCtx);
   const responseSchema = buildResponseJsonSchema(promptCtx);
+  // H156: a hora da confirmação e dos lembretes da reunião com o fuso escrito (paridade com o processor).
+  const turnosParaOModelo = anotarHoraDaReuniao(conversationTurns, reuniaoMarcadaTeste, locationTz, fusoLeadTeste?.tz);
 
   // ==========================================================================
   // 5. CHAMAR A IA
@@ -608,7 +614,7 @@ export async function POST(request: NextRequest) {
   const result = await processWithAI({
     systemPrompt,
     runtimeContext,
-    conversationMessages: conversationTurns,
+    conversationMessages: turnosParaOModelo,
     conversationHistory: "",
     newMessages: message,
     model: config.ai_model || "claude-sonnet-4-6",
@@ -647,7 +653,7 @@ export async function POST(request: NextRequest) {
         const retryRepeat = await processWithAI({
           systemPrompt,
           runtimeContext,
-          conversationMessages: conversationTurns,
+          conversationMessages: turnosParaOModelo,
           conversationHistory: "",
           newMessages:
             `${message}\n\n${recadoDeRepeticao(veredito)}`,
@@ -692,14 +698,15 @@ export async function POST(request: NextRequest) {
           : null,
       citadoPeloLead: falaDoLead.citado,
       falasAnteriores: ultimasFalas,
-      reuniaoMarcada: async () => reuniaoMarcadaTeste,
+      reuniaoMarcada: async () => (reuniaoMarcadaTeste ? { inicioIso: reuniaoMarcadaTeste } : null),
+      reunioesDoLead: reunioesTeste,
       preferirTardeNoite: (config as { preferred_time_slot?: string | null }).preferred_time_slot === "afternoon_evening",
       quantoAntes: quantoAntesTeste,
       regenerar: async (diretiva) => {
         const r = await processWithAI({
           systemPrompt,
           runtimeContext,
-          conversationMessages: conversationTurns,
+          conversationMessages: turnosParaOModelo,
           conversationHistory: "",
           newMessages: message + "\n\n" + diretiva,
           model: config.ai_model || "claude-sonnet-4-6",
@@ -733,6 +740,7 @@ export async function POST(request: NextRequest) {
   }
 
   // H119: eco no começo e teto de bolhas (paridade com o processor e o executor).
+  let confirmacaoTrocada: string | null = null;
   if (result.response) {
     const bolhasH119 = Array.isArray(result.response.message)
       ? result.response.message.filter((m): m is string => typeof m === "string")
@@ -741,7 +749,23 @@ export async function POST(request: NextRequest) {
         : [];
     const eco = tirarEcoDoInicio(tirarMetaLinguagem(bolhasH119).messages, message || "");
     const capped = splitLeadOutbound(eco.messages, (config.personality as { max_bubbles?: number | null } | null)?.max_bubbles ?? null);
-    result.response.message = capped.messages;
+    // H156: o executor troca "está marcada" quando não agendou no turno nem a reunião existe. Sem isto o
+    // teste mostrava a frase e o lead recebia outra. Aqui a ação conta como feita.
+    const agendou = (result.response.actions || []).some((a) => a.type === "book_appointment" || a.type === "reschedule_appointment");
+    const conf = aplicarGuardaDeConfirmacao(
+      capped.messages,
+      { afirmaAgendamento: capped.messages.some(claimsBooking), tentouAgendar: agendou, agendouComSucesso: agendou },
+      (bolha) =>
+        confirmaReuniaoQueExiste(bolha, {
+          reunioes: reunioesTeste,
+          mensagemDoLead: falaDoLead.proprio,
+          fusoLista: locationTz,
+          fusoLead: fusoLeadTeste?.tz ?? null,
+          agora: new Date(),
+        }),
+    );
+    confirmacaoTrocada = conf.bloqueou ? (conf.motivo ?? null) : null;
+    result.response.message = conf.mensagens;
   }
 
   // Guarda de data lead-facing (paridade com o envio real, caso Alves Cury
@@ -866,6 +890,8 @@ export async function POST(request: NextRequest) {
     available_slots: availableSlots || null,
     // H115: o que a guarda de agenda fez neste turno (null = nada).
     agenda_guard: agendaGuardTeste,
+    // H156: por que uma frase de "está marcada" foi trocada (null = não foi).
+    confirmacao_trocada: confirmacaoTrocada,
     // H140: as opções que o código sugeriu, o que sobrou da última oferta e o fuso que iria para o contato.
     quanto_antes: quantoAntesTeste?.opcoes ?? null,
     ultima_oferta: quantoAntesTeste?.ultimaOferta ?? null,
