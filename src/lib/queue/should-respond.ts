@@ -8,6 +8,8 @@
  *  1. **Humano respondeu recentemente** — última msg outbound era de pessoa
  *     (source != "api") dentro da janela configurada → SKIP + notify rep.
  *     Evita bot atropelar conversa que o rep está conduzindo.
+ *     Não vale se alguém religou a IA depois dessa mensagem (H153): quem
+ *     religa está passando a conversa, igual ao F52 (GU-6).
  *  2. **Lead pediu humano explicitamente** — regex em
  *     custom_keywords_handoff matched na msg atual → SKIP + notify rep.
  *  3. **Opp em status fechado** — won/lost/abandoned → SKIP silently.
@@ -46,19 +48,24 @@ function minutesBetween(isoA: string, isoB: string): number {
  * @param currentMessageBody texto da msg atual do lead (pra match keywords)
  * @param policy config do agente
  * @param now timestamp atual (default Date.now ISO)
+ * @param religadaEm `ai_resumed_at`: quando alguém devolveu a conversa pra IA à mão
  */
 export function evaluateShouldRespond(
   leadContext: LeadContext,
   currentMessageBody: string,
   policy: HandoffPolicy,
   now: string = new Date().toISOString(),
+  religadaEm?: string | null,
 ): ShouldRespondDecision {
   if (!policy.enabled) {
     return { decision: "respond" };
   }
 
   // 1. Humano respondeu recentemente
-  if (leadContext.last_human_outbound_at && policy.skip_if_human_replied_within_minutes > 0) {
+  // Data que não dá pra ler (NaN) não libera nada: a espera continua valendo.
+  const religadaDepois =
+    !!religadaEm && Date.parse(religadaEm) >= Date.parse(leadContext.last_human_outbound_at || "");
+  if (leadContext.last_human_outbound_at && policy.skip_if_human_replied_within_minutes > 0 && !religadaDepois) {
     const mins = minutesBetween(leadContext.last_human_outbound_at, now);
     if (mins <= policy.skip_if_human_replied_within_minutes) {
       return {

@@ -4,6 +4,18 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-27] "Retoma a IA com X" passa a funcionar no SparkBot (H153)
+
+### Added
+- **O rep responde "retoma a IA com X" ao aviso de pausa e a IA volta a atender aquele lead.** O aviso já prometia isso e
+  nada atendia. Se houver dúvida de quem é, o SparkBot pergunta. Se não puder voltar (o lead pediu para parar, a IA está
+  desligada na conta), ele explica.
+
+### Fixed
+- Quem religa a IA, pela tela ou pelo SparkBot, não espera mais até 60 minutos para ela voltar a responder.
+- O SparkBot não diz mais que pausou a IA de um lead sem ter pausado: por mensagem ele não pausa, e agora orienta a usar o
+  botão da IA na conversa.
+
 ## [2026-12-24] A IA não se pausa mais por causa de um aviso atrasado (H151)
 
 ### Fixed

@@ -2112,3 +2112,34 @@ nessa conta: 43 certas, 3 em contatos nossos de teste e 6 leads calados por enga
 min de silêncio depois de agendar). Consertar faz a IA falar mais depois do agendamento, e isso pede teste próprio.
 
 **Testes:** `scripts/test-h151-eco-atrasado.ts` (32, com os avisos reais da Ellen; no código anterior, 5 falham).
+
+## H153 (2026-12-27): "retoma a IA com X" funciona, e quem religa à mão não espera mais 60 min
+
+**O que aconteceu.** Quando a IA de um lead se pausa, o SparkBot avisa o rep e termina com: responde "retoma a IA com X"
+que eu ligo de volta. Nada atendia essa frase. Em 23/12 o rep da Vergus respondeu exatamente isso, recebeu "registrado pro
+Pedro" e a IA seguiu parada. E religar não bastava: `should-respond` cala a IA por até 60 min depois de alguém da equipe
+escrever, mesmo que a pessoa tenha acabado de religar. Em 60 dias foram 34 silêncios por essa regra, 7 depois de um
+"retomar". Em 19/11 (Alves Cury) religaram às 21:55 e ela ficou calada com o lead às 21:58 e às 22:00.
+
+**Decisão.**
+
+- **Ferramenta `resume_lead_ai`.** O lead sai do aviso que o rep recebeu, que guarda o id do contato, e não de uma busca
+  pelo nome: "Laura" era a lead e também o nome de uma das IAs da conta. Dois leads com o mesmo nome, ou "retoma a IA" sem
+  dizer de quem com mais de um aviso, viram pergunta.
+- **Uma rotina só para religar** (`lib/agents/retomar-ia.ts`), a mesma da aba Pausadas. O comando ainda escolhe a IA: ignora
+  as que saíram pelo seletor, nunca põe duas no mesmo lead e recusa, com o motivo, quando o lead pediu para parar, quando a
+  IA está desligada na conta e quando a conversa chegou ao limite de mensagens.
+- **Religar passa a conversa.** O silêncio de 60 min não vale se alguém religou a IA depois da última mensagem da equipe. Se
+  a equipe escrever de novo, volta a valer. O F52 já lia assim (GU-6).
+- **O que o rep escreveu manda mais do que o modelo entendeu** (`pedido-ia-do-lead.ts`). No laboratório o modelo religou um
+  lead que ninguém citou e chamou esta ferramenta para "PAUSA a IA com a Marilze". Nome que o rep não escreveu, havendo mais
+  de um aviso, volta como pergunta. Pedido de pausa nunca religa.
+- **Dizer sem ter feito não passa** (coherence-gate): "retomei a IA" exige a ferramenta com sucesso. "A IA foi pausada", em
+  resposta a um pedido de pausa, é refeito: pausar por mensagem não existe. Explicar uma pausa que já houve continua livre.
+
+**Fica de fora:** pausar por mensagem (em 90 dias ninguém pediu; o botão da IA na conversa faz isso) e trocar de IA. Pausa
+porque a equipe escreveu não recupera o que o lead mandou nesse meio tempo, como já era: alguém pode ter respondido.
+
+**Testes:** `scripts/test-h153-retoma-ia.ts` (133, com o aviso real de 23/12). Tirar do código, um a um, 27 pedaços: os testes
+pegam os 27. No laboratório, 11 situações com o prompt e o catálogo inteiros, banco e CRM simulados, no modelo reserva
+(`gpt-4.1`): a chave de testes do Claude estava vencida. **Falta ver com o Claude**, que é quem atende os reps.

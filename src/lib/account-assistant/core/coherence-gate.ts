@@ -19,6 +19,8 @@
 //
 // Módulo PURO (sem I/O) — testável via scripts/test-coherence-gate.ts.
 
+import { pediuParaParar } from "../pedido-ia-do-lead";
+
 export interface ToolCallRecord {
   name: string;
   input?: unknown;
@@ -120,6 +122,13 @@ const CLAIM_PATTERNS: ClaimPattern[] = [
     satisfying_tools: ["update_opportunity", "update_opportunity_status", "move_opportunity"],
   },
   {
+    // H153 (caso Vergus, 23/12/2026): dizer que a IA do lead voltou sem ter
+    // religado deixa o lead sem resposta e o rep achando que está tudo certo.
+    family: "lead_ai",
+    regex: /\b(retomei|religuei|reativei|despausei|liguei)\s+(de\s+volta\s+)?a\s+IA\b|\bIA\s+(foi\s+|est[aá]\s+|j[aá]\s+est[aá]\s+)?(retomada|religada|reativada|despausada)\b/i,
+    satisfying_tools: ["resume_lead_ai"],
+  },
+  {
     // H78 (caso Bianca/Precious Planning, ticket #95): promessa em FUTURO de
     // parar de mandar avisos ("não vou mais te mandar/lembrar") — o catch-all
     // genérico só vê pretérito, e a promessa sem tool é a mesma mentira.
@@ -172,7 +181,12 @@ function activeClaimPatterns(): ClaimPattern[] {
 // catch-all. Qualquer write de verdade (set_proactivity, pause_*, cancel_*)
 // satisfaz o genérico, então o custo de falso-positivo é ~zero.
 const GENERIC_WRITE_VERB_REGEX =
-  /\b(criei|criamos|agendei|agendamos|marquei|marcamos|salvei|salvamos|anotei|anotamos|registrei|registramos|removi|removemos|adicionei|adicionamos|mandei|mandamos|enviei|enviamos|disparei|disparamos|atualizei|atualizamos|atribu[ií]|atribu[ií]mos|deletei|deletamos|apaguei|apagamos|completei|completamos|fechei|fechamos|movi|movemos|troquei|trocamos|bloqueei|bloqueamos|cancelei|cancelamos|pausei|pausamos|configurei|configuramos|confirmei|confirmamos|inseri|inserimos|despachei|despachamos|cadastrei|cadastramos|importei|importamos|sincronizei|sincronizamos|reagendei|reagendamos|reatribu[ií]|reatribu[ií]mos|parei|paramos|desativei|desativamos|desliguei|desligamos|silenciei|silenciamos)\b/i;
+  /\b(criei|criamos|agendei|agendamos|marquei|marcamos|salvei|salvamos|anotei|anotamos|registrei|registramos|removi|removemos|adicionei|adicionamos|mandei|mandamos|enviei|enviamos|disparei|disparamos|atualizei|atualizamos|atribu[ií]|atribu[ií]mos|deletei|deletamos|apaguei|apagamos|completei|completamos|fechei|fechamos|movi|movemos|troquei|trocamos|bloqueei|bloqueamos|cancelei|cancelamos|pausei|pausamos|configurei|configuramos|confirmei|confirmamos|inseri|inserimos|despachei|despachamos|cadastrei|cadastramos|importei|importamos|sincronizei|sincronizamos|reagendei|reagendamos|reatribu[ií]|reatribu[ií]mos|parei|paramos|desativei|desativamos|desliguei|desligamos|silenciei|silenciamos|retomei|retomamos|religuei|religamos|reativei|reativamos|despausei|despausamos)\b/i;
+
+// H153: não existe tool que pause a IA de um lead, e "A IA foi pausada" (ou "está pausada", sem ter conferido) saía
+// mesmo assim. A 1ª pessoa, "pausei", o genérico já pega. Só conta quando o rep PEDIU pra pausar: explicar uma pausa
+// que já existe é verdade.
+const DISSE_QUE_PAUSOU = /\bIA\s+(?:(?:foi|j[aá]|agora|est[aá]|ficou)\s+){0,2}(?:pausada|desligada|parada)\b/i;
 
 /**
  * Checa se o match está em contexto NEGATIVO ou PREVIEW (reduz falsos-positivos).
@@ -318,7 +332,11 @@ export function leaksInternalCheck(text: string | null | undefined): boolean {
   return META_LEAK_PATTERNS.some((rx) => rx.test(text));
 }
 
-export function analyzeCoherence(responseText: string, toolCalls: ToolCallRecord[]): CoherenceResult {
+export function analyzeCoherence(
+  responseText: string,
+  toolCalls: ToolCallRecord[],
+  falaDoRep?: string | null,
+): CoherenceResult {
   const successfulToolNames = toolCalls.filter((tc) => toolSucceeded(tc.result)).map((tc) => tc.name);
   const hadSuccessfulWrite = toolCalls.some((tc) => isWriteTool(tc.name) && toolSucceeded(tc.result));
 
@@ -341,6 +359,9 @@ export function analyzeCoherence(responseText: string, toolCalls: ToolCallRecord
       }
     }
   }
+
+  const pausou = pediuParaParar(falaDoRep) ? responseText.match(DISSE_QUE_PAUSOU) : null;
+  if (pausou) violations.push({ family: "lead_ai_pause", matched_text: pausou[0], detector: "specific" });
 
   const coherent = violations.length === 0;
   // Re-run SÓ é seguro quando não houve escrita bem-sucedida (nada a duplicar).
