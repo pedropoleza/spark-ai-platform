@@ -1569,6 +1569,11 @@ interface FollowUpPromptContext {
    * o texto quando ainda serve e de adaptar quando a conversa andou.
    */
   mensagemSugerida?: string;
+  /**
+   * H155: o lead pediu tempo e o prazo já passou. Sem dizer isto, a regra "o lead ADIOU,
+   * fique quieto" valeria para sempre e o toque da volta não sairia.
+   */
+  pedidoDeTempo?: { fala: string; em: string; ate: string };
 }
 
 export function buildFollowUpPrompt(ctx: FollowUpPromptContext): string {
@@ -1609,6 +1614,13 @@ ${ctx.config.specialist_name ? `Se precisar escalar, mencione que ${ctx.config.s
 
   const historyBlock = ctx.recentHistory
     ? `\n\n## ÚLTIMAS MENSAGENS (onde a conversa parou)\n${ctx.recentHistory.substring(0, 2000)}`
+    : "";
+
+  const pedidoBlock = ctx.pedidoDeTempo
+    ? `\n\n## O LEAD PEDIU TEMPO, E O PRAZO JÁ PASSOU
+Em ${ctx.pedidoDeTempo.em} ele escreveu: "${sanitize(ctx.pedidoDeTempo.fala, 200)}". O prazo de espera terminou em ${ctx.pedidoDeTempo.ate} e ele ainda não voltou.
+A regra "o lead ADIOU" da lista abaixo já foi cumprida por essa espera: ela não é motivo para ficar quieto agora.
+Este é o toque da volta: retome de leve, sem cobrar resposta e sem perguntar por que ele sumiu.`
     : "";
 
   // H73: o texto do admin é o PADRÃO deste toque — o modelo só o troca quando
@@ -1652,7 +1664,7 @@ REGRAS ABSOLUTAS (VALEM SEMPRE, SEM EXCEÇÃO)
 ============================================================
 
 ## CONTEXTO
-${contextDesc}${collectedBlock}${historyBlock}${sugestaoBlock}
+${contextDesc}${collectedBlock}${historyBlock}${pedidoBlock}${sugestaoBlock}
 
 ## DECIDA PRIMEIRO: VALE A PENA MANDAR ESTE FOLLOW-UP AGORA?
 Você é inteligente sobre isso — NÃO é um robô que cutuca sempre. Leia o CONTEXTO

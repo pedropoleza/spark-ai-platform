@@ -4,6 +4,13 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-27] Quando o lead pede tempo, a IA espera (H155)
+
+### Fixed
+- **A IA chamava de novo quem tinha pedido tempo.** "Falamos assim que eu puder" rendeu três mensagens em 18 horas. Agora
+  ela espera 20 horas quando a pessoa diz que retoma, 4 horas quando está ocupada, e até o dia certo quando ela fala em
+  semana que vem, depois do Natal ou janeiro. A sequência continua depois, com o tom de quem está retomando.
+
 ## [2026-12-24] A IA não se pausa mais por causa de um aviso atrasado (H151)
 
 ### Fixed

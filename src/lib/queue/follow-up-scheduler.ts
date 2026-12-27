@@ -30,6 +30,7 @@ import { executeReactionRules } from "@/lib/ai/reaction-engine";
 import type { FollowUpConfig, AutomationRule } from "@/types/agent";
 import { ajustarParaJanela, espacarNaJanela } from "@/lib/queue/janela-de-envio";
 import { fusoDoEstado } from "@/lib/queue/lead-timezone";
+import { respeitarPedidoDeTempo } from "@/lib/queue/pedido-de-tempo-io";
 import { formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
 // Caso Alves Cury 2026-08-31: guardas determinísticas do follow-up (pergunta
 // repetida + rótulo de dia relativo). Regra em prompt não segurou — ver
@@ -403,6 +404,8 @@ function calculateCumulativeDelay(
 function channelHasSessionWindow(channel?: string): boolean {
   return channel === "Instagram" || channel === "WhatsApp" || channel === "Facebook";
 }
+
+const diaEMes = (d: Date, tz: string) => d.toLocaleDateString("pt-BR", { timeZone: tz, day: "2-digit", month: "2-digit" });
 
 /**
  * Processa follow-ups agendados que estao prontos
@@ -843,6 +846,23 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
         }
       }
 
+      // H155 (Alves Cury, caso Olivio 2026-12-26): o lead pediu tempo e a IA espera. Com o carro
+      // quebrado ele escreveu "falamos assim que eu puder" e recebeu três toques em 18 h. O prompt
+      // já mandava ficar quieto, mas em 60 dias o modelo só obedeceu 18 vezes. O toque que vence
+      // dentro da espera é pulado, ou remarcado se for o último.
+      const dadosDoLead = (convState?.collected_data || {}) as Record<string, string>;
+      const espera = await respeitarPedidoDeTempo(supabase, followUp, {
+        tz:
+          fusoDoEstado(dadosDoLead["state"] || dadosDoLead["contact.state"] || dadosDoLead["estado"] || dadosDoLead["estado_onde_mora"] || "")?.tz ||
+          (locData?.timezone as string | null) ||
+          "America/New_York",
+        conversationId: (convState as { conversation_id?: string } | null)?.conversation_id || "",
+      });
+      if (espera.parou) continue;
+      // O texto conta os toques que o lead recebeu, e não os que a espera pulou: sem isto o
+      // primeiro toque da volta sairia com o tom de despedida do #4.
+      const numeroNoTexto = espera.pedido ? espera.jaSairam + 1 : followUp.attempt_number;
+
       // === Canal correto + janela de sessão (Fix bug observado em prod 2026-06-16) ===
       // Antes o follow-up saía SEMPRE como type:"SMS" hardcoded — no Instagram
       // (e WhatsApp) isso quebrava: canal errado, lead sem telefone, ou o
@@ -1145,7 +1165,7 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
         const followUpPrompt = buildFollowUpPrompt({
           config,
           agentType: agent.type as "sales_agent" | "recruitment_agent",
-          attemptNumber: followUp.attempt_number,
+          attemptNumber: numeroNoTexto,
           locationName: location.location_name || "Nossa empresa",
           currentDate: new Date().toLocaleDateString("pt-BR"),
           timezone: location.timezone || "America/New_York",
@@ -1153,12 +1173,19 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
           collectedData,
           recentHistory,
           mensagemSugerida: followUp.custom_message || undefined,
+          pedidoDeTempo: espera.pedido
+            ? {
+                fala: espera.pedido.fala,
+                em: diaEMes(espera.pedido.em, location.timezone || "America/New_York"),
+                ate: diaEMes(espera.pedido.ate, location.timezone || "America/New_York"),
+              }
+            : undefined,
         });
 
         const result = await processWithAI({
           systemPrompt: followUpPrompt,
           conversationHistory: "",
-          newMessages: `Follow-up #${followUp.attempt_number} para o lead. Gere uma unica mensagem de follow-up.`,
+          newMessages: `Follow-up #${numeroNoTexto} para o lead. Gere uma unica mensagem de follow-up.`,
           model: config.ai_model || "gpt-4.1-mini",
         });
 
@@ -1225,13 +1252,13 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
                 `\n\n## PERGUNTA JÁ FEITA (PROIBIDO REPETIR — regra dura)\n` +
                 `Você já pediu isso antes e o lead NÃO respondeu: "${(veredito.matched || "").slice(0, 200)}".\n` +
                 `PROIBIDO pedir esse dado ou reoferecer a mesma escolha de novo, em qualquer formulação.\n` +
-                `Use OUTRO ângulo pro toque #${followUp.attempt_number}: o valor concreto do próximo passo ` +
+                `Use OUTRO ângulo pro toque #${numeroNoTexto}: o valor concreto do próximo passo ` +
                 `(conversa rápida de ~30 min no Zoom com especialista, sem compromisso) OU um convite direto ` +
                 `deixando a porta aberta. Se nenhum ângulo novo fizer sentido, responda "[[NAO_ENVIAR]]".`;
               const retry = await processWithAI({
                 systemPrompt: followUpPrompt + constraint,
                 conversationHistory: "",
-                newMessages: `Follow-up #${followUp.attempt_number} para o lead. Gere uma unica mensagem de follow-up.`,
+                newMessages: `Follow-up #${numeroNoTexto} para o lead. Gere uma unica mensagem de follow-up.`,
                 model: config.ai_model || "gpt-4.1-mini",
               });
               try {
@@ -1362,6 +1389,7 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
             ...(sentMessageId ? { message_ids: [sentMessageId] } : {}),
             source: "follow_up",
             attempt_number: followUp.attempt_number,
+            ...(espera.pedido ? { depois_do_pedido_de_tempo: espera.pedido.em.toISOString() } : {}),
           },
           success: true,
         });
