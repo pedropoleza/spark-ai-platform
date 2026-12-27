@@ -2112,3 +2112,45 @@ nessa conta: 43 certas, 3 em contatos nossos de teste e 6 leads calados por enga
 min de silêncio depois de agendar). Consertar faz a IA falar mais depois do agendamento, e isso pede teste próprio.
 
 **Testes:** `scripts/test-h151-eco-atrasado.ts` (32, com os avisos reais da Ellen; no código anterior, 5 falham).
+
+## H155 (2026-12-27): o lead pediu tempo e o follow-up espera
+
+**O que aconteceu.** Com o carro quebrado, o Olivio (Alves Cury) escreveu "falamos assim que eu puder" em 26/12 às
+13h49. A IA respondeu "sem pressa" e chamou de novo às 16h41, às 18h56 e às 8h do dia seguinte. O prompt do follow-up já
+manda ficar quieto quando o lead adia, mas em 60 dias o modelo só ficou quieto 18 vezes, contra 904 toques enviados. No
+mesmo período, 24 toques saíram para 16 leads que tinham acabado de pedir tempo, em cinco contas.
+
+**Decisão.** Pedido de tempo é regra de código (`queue/pedido-de-tempo.ts`), aplicada pelo runner antes da janela do
+canal, do histórico e do modelo:
+
+| O que o lead disse | Quanto espera |
+|---|---|
+| Que ele retoma, ou que vai pensar, ver a agenda ou falar com alguém da casa | 20 h |
+| Que não pode falar agora (trabalhando, dirigindo, "já te ligo") | 4 h |
+| Outro dia, semana que vem, mês que vem, depois do Natal, janeiro | até as 9h do dia, no relógio dele |
+
+- **Só adia, nunca cria.** O toque que vence dentro da espera some quando outro da sequência sai até 1 dia depois dela
+  (1 h para quem está ocupado). Se é o último, ou o próximo está longe, ele é remarcado. A numeração não muda:
+  `disqualify_after_final` depende dela.
+- **O pedido cai quando o lead volta:** qualquer fala depois de 10 min que não seja só cortesia, ou, no mesmo fôlego, uma
+  pergunta ou "agora posso". "Obrigado pela compreensão" não derruba (era o caso do Olivio).
+- **O toque da volta sabe que é o da volta.** O texto conta os toques que o lead recebeu, e não os pulados, senão o
+  primeiro sairia com a despedida do #4; e um bloco diz o que ele pediu e que o prazo passou, senão a regra "o lead ADIOU"
+  do prompt calaria a IA para sempre.
+- **Precisão antes de alcance.** Das 9.431 falas reais de 60 dias, 254 contam como pedido, lidas uma a uma. De fora de
+  propósito: recusa, resposta automática de empresa, "se eu souber de alguém te aviso", "pode ser semana que vem?" e
+  "essa semana não posso", que é marcação em andamento (um toque rápido ali virou reunião).
+- **20 h, e não 24,** para caber na janela do Instagram e do WhatsApp oficial. Nesses canais, "semana que vem" fecha a
+  janela e nada sai.
+- **Teto de 60 dias:** "janeiro é melhor", dito em novembro, ainda rende o toque em janeiro; "ano que vem", dito em junho,
+  encerra a sequência.
+- **Fail-open,** e `LEAD_PEDIU_TEMPO_DISABLED=1` desliga (pede redeploy). A espera fica no `execution_log`
+  (`followup_skipped`, `lead_pediu_tempo`) e o envio seguinte leva `depois_do_pedido_de_tempo`, para medir se eles voltam.
+
+**Por que adiar e não cancelar.** Dos 137 que disseram que voltavam, 41 escreveram sozinhos em até 20 h, 69 em até 7
+dias e 61 nunca mais.
+
+**Falta conferir com o Claude.** O bloco do prompt só rodou com o modelo reserva (gpt-4.1-mini), porque a chave de teste
+do Claude não vale mais. Ler os primeiros toques depois de publicar.
+
+**Testes:** `scripts/test-h155-pediu-tempo.ts` (134: as frases reais e o runner andando no relógio).
