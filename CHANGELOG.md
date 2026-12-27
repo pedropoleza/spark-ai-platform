@@ -4,6 +4,18 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-27] A IA não entra na conversa que a equipe já leva (H154)
+
+### Fixed
+- **A IA respondia o lead no meio da conversa da equipe** quando nunca tinha falado com ele, porque só olhava as últimas 24
+  horas e as 20 últimas mensagens. Agora vale a conversa dos últimos 30 dias, inclusive o que a equipe digita no celular.
+- O botão da IA na conversa não mostra mais DESLIGADO quando a equipe parou de escrever há mais de 3 dias: a IA já voltava a
+  responder ali.
+
+### Added
+- **Pausa que passa sozinha**, por agente (`handoff_policy.resume_after_human_silence`): quando alguém da equipe escreve, a IA
+  espera o tempo configurado (60 minutos por padrão) e volta a responder, sem ninguém religar. Desligada em todos.
+
 ## [2026-12-24] A IA não se pausa mais por causa de um aviso atrasado (H151)
 
 ### Fixed

@@ -255,6 +255,7 @@ export const updateAgentConfigSchema = z.object({
       // z.object() estripa chave desconhecida e a rota persiste o body VALIDADO,
       // que foi como o require_contact_before_booking sumia (H72).
       notify_rep_on_llm_handoff: z.boolean().optional(),
+      resume_after_human_silence: z.boolean().optional(), // H154, mesmo motivo
       notify_on_opp_stage_closed: z.boolean(),
       custom_keywords_handoff: z.array(z.string().max(80)).max(30),
     })

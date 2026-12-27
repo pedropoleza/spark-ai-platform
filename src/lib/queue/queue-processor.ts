@@ -3,7 +3,7 @@ import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { buildSystemPrompt, buildRuntimeContext, buildResponseJsonSchema } from "@/lib/ai/sales-prompt-builder";
 import { formatAvailableSlots, filterSlotsToBusinessHours } from "@/lib/ai/slots-format";
 import { extractSlotIsoList } from "@/lib/ai/slot-guard";
-import { extractAiSentTexts, extractAiSentIds, decidirPausaPeloHistorico } from "@/lib/queue/human-takeover";
+import { extractAiSentTexts, extractAiSentIds, decidirPausaPeloHistorico, precisaDeMaisHistorico } from "@/lib/queue/human-takeover";
 import { assembleSystemPrompt, isUnifiedMotorEnabled, templateKeyForAgentType } from "@/lib/agent-platform/assembler";
 import { processWithAI } from "@/lib/ai/openai-client";
 import type { ImageInput, ConversationTurn } from "@/lib/ai/openai-client";
@@ -214,7 +214,7 @@ import { getLocationToken } from "@/lib/ghl/auth";
 import { CrmForaDoArError, ehCrmForaDoAr, LIMITE_DA_LEITURA_MS, motivoDaQueda } from "@/lib/ghl/crm-fora";
 import { criarConferenciaDoCrm, equipeRespondeuNaEspera, espalhar, horaDoTurnoAtrasado, proximaTentativa } from "@/lib/queue/espera-crm";
 import { notifyRepViaSparkbot, notifyAutoPauseToRep } from "@/lib/queue/handoff-notify";
-import { getLeadHistoryConfig, getHandoffPolicy } from "@/types/agent";
+import { getLeadHistoryConfig, getHandoffPolicy, esperaDepoisDaEquipeMin } from "@/types/agent";
 import { regraQueDesliga, descreveRegra } from "@/lib/queue/deactivation";
 import {
   deveIniciarFollowUpsNaEntrada,
@@ -2374,18 +2374,56 @@ async function processGroup(
       /* re-read best-effort: cai pro valor do convState inicial */
     }
 
+    // H154: as 20 mensagens da página podem esconder a conversa da equipe (caso Josy). Busca mais
+    // só quando isso muda a decisão; se a busca falhar, decide com as 20.
+    const turnoDoLead = !group.syntheticTrigger;
+    let mensagensDaDecisao = histMsgs;
+    if (
+      autoPauseLigado && !equipeTiraIa && turnoDoLead && convId &&
+      precisaDeMaisHistorico({ mensagens: histMsgs, enviosDaIa: aiSends || [], agoraMs: Date.now() })
+    ) {
+      try {
+        const maior = await ate(
+          ghlClient.get<MessagesResp>(`/conversations/${convId}/messages`, { locationId: group.locationId, limit: "100" }),
+          "histórico maior",
+        );
+        const lista = maior?.messages?.messages || [];
+        if (lista.length > histMsgs.length) mensagensDaDecisao = lista;
+      } catch (e) {
+        console.warn("[Processor] H154: histórico maior não veio, decide com a página:", e instanceof Error ? e.message : e);
+      }
+    }
+
     // Ladder de discriminação F52 (+ fixes Marcela Lana 2026-06-05 / Alves Cury
     // F56 2026-06-10) e guardas (eco do próprio envio, MC-7 humano velho, GU-6)
     // moram em decidirPausaPeloHistorico. FONTE ÚNICA em human-takeover.ts: o
     // pill "quem dirige a conversa" (contact-controls) usa as mesmas peças.
     const decisao = decidirPausaPeloHistorico({
-      mensagens: histMsgs,
+      mensagens: mensagensDaDecisao,
       enviosDaIa: aiSends || [],
       autoPause: autoPauseLigado,
       estrito: equipeTiraIa,
       retomadaManualEmMs: freshResumedAt ? new Date(freshResumedAt).getTime() : 0,
       agoraMs: Date.now(),
+      turnoDoLead,
+      esperaMin: esperaDepoisDaEquipeMin(config as { handoff_policy?: import("@/types/agent").HandoffPolicy | null }),
     });
+
+    // H154: a equipe está na conversa agora e a pausa deste agente passa sozinha. Cala só este
+    // turno: sem gravar pausa e sem aviso, porque não há o que alguém precise religar.
+    if (decisao.equipeHaMin !== null) {
+      log("log", `H154: a equipe escreveu há ${decisao.equipeHaMin} min, a IA espera (contato=${group.contactId})`);
+      await supabase.from("execution_log").insert({
+        agent_id: agent.id,
+        conversation_id: group.conversationId || convId || "",
+        contact_id: group.contactId,
+        location_id: group.locationId,
+        action_type: "should_respond_skip",
+        action_payload: { reason: `equipe_conversando:${decisao.equipeHaMin}min`, notify_rep: false, messages_swallowed: group.messages.length },
+        success: true,
+      });
+      return;
+    }
 
     // MC-7 (caso Geralda, review Marcia 2026-07-28): humano com mais de 72h não
     // pausa (a Geralda foi pausada em 27/07 por uma msg humana de 30/06). Só registra.

@@ -467,6 +467,14 @@ export function contatoDaEquipe<T extends MensagemDoHistoricoGhl>(
 
 /** Janela em que o vai e volta da equipe com o lead conta como conversa (H132). */
 export const JANELA_DIALOGO_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * H154 (caso Josy, Alves Cury, 26/12/2026): no turno em que o LEAD escreve, a conversa da equipe
+ * vale por 30 dias e conta também o que ela digita no celular ou no CRM, que nas contas do nosso
+ * motor chega como "api". Quem fala com a equipe há uma semana não vira lead novo porque passou um
+ * dia. Turno proativo (alguém pediu a IA por etiqueta ou etapa) segue com a leitura curta do H132.
+ */
+export const DIALOGO_NO_TURNO_DO_LEAD = { janelaMs: 30 * 24 * 60 * 60 * 1000, contaApi: true };
 /** Resposta mais rápida que isto é robô (auto-resposta, fluxo "espera a resposta"), não pessoa. */
 export const RESPOSTA_HUMANA_MIN_MS = 15_000;
 
@@ -487,18 +495,20 @@ export function ehRespostaDeRobo<T extends MensagemDoHistoricoGhl>(m: T, mensage
  * 1 vez à 1ª mensagem; conversa de verdade tem vai e volta.
  * Não conta: resposta em menos de 15 s depois do lead (robô de "espera a
  * resposta") e saída de fonte "api" (integração de terceiro; o espelho do celular
- * da equipe Stevo já é coberto pelo modo estrito do H105).
+ * da equipe Stevo já é coberto pelo modo estrito do H105). `leitura` muda a janela
+ * e a fonte "api" (H154, DIALOGO_NO_TURNO_DO_LEAD).
  */
 export function dialogoDaEquipe<T extends MensagemDoHistoricoGhl>(
   mensagens: T[],
   ia: { textos: string[]; ids: string[] },
   agoraMs: number = Date.now(),
+  leitura: { janelaMs: number; contaApi: boolean } = { janelaMs: JANELA_DIALOGO_MS, contaApi: false },
 ): boolean {
   const ordenadas = [...mensagens]
     .filter((m) => isChatMessageType(m.messageType))
     .filter((m) => {
       const t = Date.parse(String(m.dateAdded));
-      return !Number.isNaN(t) && agoraMs - t <= JANELA_DIALOGO_MS;
+      return !Number.isNaN(t) && agoraMs - t <= leitura.janelaMs;
     })
     .sort((a, b) => Date.parse(String(a.dateAdded)) - Date.parse(String(b.dateAdded)));
   let respostas = 0;
@@ -510,7 +520,7 @@ export function dialogoDaEquipe<T extends MensagemDoHistoricoGhl>(
     }
     if (m.direction !== "outbound") continue;
     if (ehSaidaAutomatica(m) || ehEspelhoDeEnvio(m, mensagens)) continue;
-    if (String(m.source || "").toLowerCase() === "api") continue;
+    if (!leitura.contaApi && String(m.source || "").toLowerCase() === "api") continue;
     if (m.id && ia.ids.includes(String(m.id))) continue;
     const body = (m.body || "").trim();
     if (body && isAiEcho(body, ia.textos)) continue;
@@ -533,6 +543,34 @@ export interface DecisaoDePausa {
   detalhe: Record<string, unknown>;
   /** F52 achou humano mas velho demais (MC-7): o processor só registra. */
   humanoVelhoEm: string | null;
+  /** H154: a equipe escreveu há estes minutos e a pausa passa sozinha: cala só este turno. */
+  equipeHaMin: number | null;
+}
+
+/** Quantas mensagens o CRM devolve por página sem `limit`. */
+export const PAGINA_DO_CRM = 20;
+
+/**
+ * H154: a página de 20 pode esconder a conversa da equipe? O lead que escreve bastante empurra as
+ * respostas dela para trás, e a decisão ficava só com o que sobrou (caso Josy). Vale buscar mais
+ * quando a página veio cheia, a IA nunca falou ali e o que falta ainda pode mudar a decisão.
+ */
+export function precisaDeMaisHistorico(args: {
+  mensagens: MensagemDoHistoricoGhl[];
+  enviosDaIa: Array<{ action_payload: unknown }>;
+  agoraMs: number;
+}): boolean {
+  const { mensagens, enviosDaIa, agoraMs } = args;
+  if (mensagens.length < PAGINA_DO_CRM) return false;
+  const textos = extractAiSentTexts(enviosDaIa);
+  if (textos.length > 0) return false;
+  const saida = saidaQueDecide(mensagens);
+  if (saida?.userId) return false; // já é a equipe, com ou sem conversa
+  // Sem saída da equipe na página, só interessa se ela alcança menos que o prazo do MC-7.
+  const datas = mensagens.map((m) => Date.parse(String(m.dateAdded))).filter((t) => !Number.isNaN(t));
+  const referencia = saida ? Date.parse(String(saida.dateAdded)) : Math.min(...datas);
+  if (!(agoraMs - referencia <= HUMANO_VELHO_MS)) return false;
+  return !dialogoDaEquipe(mensagens, { textos, ids: extractAiSentIds(enviosDaIa) }, agoraMs, DIALOGO_NO_TURNO_DO_LEAD);
 }
 
 /**
@@ -551,9 +589,13 @@ export function decidirPausaPeloHistorico(args: {
   /** `ai_resumed_at` em ms (0 = nunca religada à mão). GU-6: religou depois, a IA fala. */
   retomadaManualEmMs: number;
   agoraMs: number;
+  /** H154: foi o lead quem escreveu (e não um gatilho nosso)? Lê a conversa da equipe mais longe. */
+  turnoDoLead?: boolean;
+  /** H154: `esperaDepoisDaEquipeMin` do agente. null = a pausa é definitiva, como sempre foi. */
+  esperaMin?: number | null;
 }): DecisaoDePausa {
   const { mensagens, enviosDaIa, autoPause, estrito, retomadaManualEmMs, agoraMs } = args;
-  const segue: DecisaoDePausa = { motivo: null, gatilho: null, detalhe: {}, humanoVelhoEm: null };
+  const segue: DecisaoDePausa = { motivo: null, gatilho: null, detalhe: {}, humanoVelhoEm: null, equipeHaMin: null };
   const textos = extractAiSentTexts(enviosDaIa);
   const ids = extractAiSentIds(enviosDaIa);
   const religadaDepois = (iso?: string | null) =>
@@ -567,6 +609,7 @@ export function decidirPausaPeloHistorico(args: {
         gatilho: "H105_team_contact",
         detalhe: { team_contact_at: equipe.dateAdded, team_contact_kind: String(equipe.messageType || "") },
         humanoVelhoEm: null,
+        equipeHaMin: null,
       };
     }
   }
@@ -578,7 +621,9 @@ export function decidirPausaPeloHistorico(args: {
     lastOutbound: saida,
     aiTexts: textos,
     sentIds: ids,
-    dialogoDaEquipe: textos.length === 0 && dialogoDaEquipe(mensagens, { textos, ids }, agoraMs),
+    dialogoDaEquipe:
+      textos.length === 0 &&
+      dialogoDaEquipe(mensagens, { textos, ids }, agoraMs, args.turnoDoLead ? DIALOGO_NO_TURNO_DO_LEAD : undefined),
   });
   if (!isHuman) return segue;
   const ultimoEnvioEmMs = enviosDaIa[0]?.created_at ? Date.parse(String(enviosDaIa[0].created_at)) : 0;
@@ -588,8 +633,12 @@ export function decidirPausaPeloHistorico(args: {
     idsDoUltimoEnvio: extractAiSentIds(enviosDaIa.slice(0, 1)),
   });
   if (eco || religadaDepois(saida.dateAdded)) return segue;
-  if (agoraMs - Date.parse(String(saida.dateAdded)) > HUMANO_VELHO_MS) {
+  const haMs = agoraMs - Date.parse(String(saida.dateAdded));
+  if (haMs > HUMANO_VELHO_MS) {
     return { ...segue, humanoVelhoEm: saida.dateAdded ? String(saida.dateAdded) : null };
   }
-  return { motivo: "auto_pause:human_message:history", gatilho: "F52_history_fallback", detalhe: {}, humanoVelhoEm: null };
+  if (args.esperaMin != null) {
+    return haMs <= args.esperaMin * 60_000 ? { ...segue, equipeHaMin: Math.max(0, Math.round(haMs / 60_000)) } : segue;
+  }
+  return { ...segue, motivo: "auto_pause:human_message:history", gatilho: "F52_history_fallback" };
 }
