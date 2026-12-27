@@ -13,6 +13,7 @@ import {
   REGRA_FORMATO_MODO_REMARCACAO,
   type ModoRemarcacao,
 } from "@/lib/queue/remarcacao-pos-handoff";
+import type { RotinaDoLead } from "@/lib/queue/rotina-lead";
 import { CUSTOM_INSTRUCTIONS_CAP, CONVERSATION_EXAMPLES_CAP } from "@/lib/ai/prompt-caps";
 
 /**
@@ -115,7 +116,7 @@ export interface PromptContext {
    * saíram da lista); `semVolta` = disse que viaja sem dizer até quando. Ausente =
    * prompt igual ao de sempre.
    */
-  ausenciaLead?: { rotulo: string | null; semVolta: boolean } | null;
+  ausenciaLead?: { rotulo: string | null; semVolta: boolean; rotina?: RotinaDoLead | null } | null;
   /** H140: agente que oferece o quanto antes (as opções já escolhidas pelo código). */
   quantoAntes?: Pick<QuantoAntes, "opcoes" | "antecedenciaMin" | "ultimaOferta" | "ordem"> | null;
   /** Só o laboratório (`/api/agents/test`) preenche: mede um texto de "como propor" no lugar exato do texto do código. */
@@ -391,7 +392,11 @@ O lead está em ${sanitizeInline(ctx.fusoLead.origem)} (${siglaLead}), ${Math.ab
 - Quando o lead disser um horário, entenda no fuso DELE e procure o equivalente na lista.
 - O start_time do book_appointment é SEMPRE o horário ${siglaLista} da lista (o que está FORA dos parênteses).`);
       }
-      if (ctx.ausenciaLead?.rotulo) {
+      if (ctx.ausenciaLead?.rotulo && ctx.ausenciaLead.rotina) {
+        parts.push(`### QUANDO O LEAD PODE
+O lead disse: ${ctx.ausenciaLead.rotulo} (no horário dele). O que não serve para ele já saiu da lista acima.
+- Ofereça só o que está na lista. NÃO ofereça, confirme nem pergunte sobre outro dia ou outra hora.`);
+      } else if (ctx.ausenciaLead?.rotulo) {
         parts.push(`### O LEAD ESTÁ FORA
 O lead disse que está fora ou indisponível: ${ctx.ausenciaLead.rotulo}. Os horários desse período já saíram da lista acima.
 - Ofereça só o que está na lista. NÃO ofereça, confirme nem pergunte sobre dia dentro desse período.`);
@@ -399,6 +404,13 @@ O lead disse que está fora ou indisponível: ${ctx.ausenciaLead.rotulo}. Os hor
         parts.push(`### O LEAD ESTÁ VIAJANDO
 O lead disse que está viajando ou fora e não disse até quando. Se ele não pediu um dia, não ofereça horário neste turno: pergunte a partir de que dia fica bom para ele.`);
       }
+    } else if (ctx.slotsEmpty && ctx.ausenciaLead?.rotina) {
+      // H152: a agenda tem vaga, só que nunca nos dias e na hora em que ele pode.
+      parts.push(`### A AGENDA NÃO TEM O DIA OU A HORA QUE O LEAD PODE
+O lead disse: ${ctx.ausenciaLead.rotulo} (no horário dele). A agenda foi consultada e não tem vaga assim.
+- Se você ainda não disse isso a ele: diga em 1 ou 2 frases, com naturalidade, e pergunte se ele consegue abrir uma exceção em outro horário ou se prefere que a equipe veja um horário especial (conversation_status "active").
+- Se você já perguntou e ele não citou outro dia: diga que a equipe vai ver um horário especial e volta a falar com ele, e use conversation_status "handed_off".
+NÃO ofereça nem confirme dia ou hora e NÃO inclua action book_appointment neste turno.`);
     } else if (ctx.slotsEmpty && ctx.ausenciaLead?.rotulo) {
       // H128: a lista está vazia porque o lead está fora, não porque a agenda encheu.
       parts.push(`### O LEAD ESTÁ FORA

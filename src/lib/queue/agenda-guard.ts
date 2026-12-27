@@ -46,6 +46,7 @@ import {
   siglaDoFuso,
 } from "@/lib/queue/lead-timezone";
 import { rotuloDoSlot } from "@/lib/queue/lead-day-guard";
+import { horaDaRotina, horaMinimaDita, perguntaDaRotina, rotinaLigada, type RotinaDoLead } from "@/lib/queue/rotina-lead";
 import { HORA_MINIMA_NO_LEAD } from "@/lib/queue/quanto-antes";
 
 export interface AgendaGuardInput {
@@ -77,7 +78,7 @@ export interface AgendaGuardInput {
    * H128: dias em que o lead disse que está fora. A lista (`slotsIso`) já vem sem
    * eles; aqui serve para explicar o refazer e pegar data oferecida sem hora.
    */
-  ausencia?: { ausencias: readonly Ausencia[]; tz: string; rotulo: string } | null;
+  ausencia?: { ausencias: readonly Ausencia[]; tz: string; rotulo: string; rotina?: RotinaDoLead | null } | null;
   /** Refaz o turno com uma diretiva extra; null = falhou. */
   regenerar: (diretiva: string) => Promise<AIResponse | null>;
 }
@@ -406,13 +407,34 @@ function perguntarNoLugar(bs: readonly string[], pergunta: string, r: ReuniaoDoL
 /** A oferta que o código faria neste turno, na preferência do agente. */
 function ofertaDoTurno(input: AgendaGuardInput): string | null {
   if ((input.slotsIso || []).length === 0) return null;
-  return ofertaDeterministica(input.slotsIso!, input.fusoLista, {
-    fusoLead: input.fusoLead,
-    agora: input.agora,
-    preferirTardeNoite: input.preferirTardeNoite,
-    quantoAntes: input.quantoAntes,
-  });
+  const oferecer = (slots: readonly string[]) =>
+    ofertaDeterministica(slots, input.fusoLista, {
+      fusoLead: input.fusoLead,
+      agora: input.agora,
+      preferirTardeNoite: input.preferirTardeNoite,
+      quantoAntes: input.quantoAntes,
+    });
+  const desde = soDepoisDe(input);
+  if (desde === null) return oferecer(input.slotsIso!);
+  // H152: ele acabou de dizer "só depois das 7". Sem nada depois disso, sai o mais tarde que existe.
+  const tz = fusoNaFalaDoLead(input.mensagemDoLead)?.tz ?? input.fusoLead ?? input.fusoLista;
+  const minuto = (iso: string) => ((hm) => (hm ? hm.h * 60 + hm.min : 0))(horaMinutoNoFuso(iso, tz));
+  const servem = input.slotsIso!.filter((s) => minuto(s) >= desde);
+  const boa = servem.length > 0 ? oferecer(servem) : null;
+  if (boa) return boa;
+  const limite = (input.agora ?? new Date()).getTime() + Math.max(input.quantoAntes?.antecedenciaMin ?? 0, 120) * 60_000;
+  const futuros = input.slotsIso!.filter((s) => Date.parse(s) > limite).sort((a, b) => Date.parse(a) - Date.parse(b));
+  if (futuros.length === 0) return oferecer(input.slotsIso!);
+  const maisTarde = futuros.reduce((a, b) => (minuto(b) > minuto(a) ? b : a));
+  const hora = horaDaRotina(desde);
+  return `${hora[0].toUpperCase()}${hora.slice(1)} a agenda não tem vaga. O mais tarde que eu tenho é ${falarHorario(maisTarde, input.fusoLista, input.fusoLead)}. Esse dá para você?`;
 }
+
+/** "Só depois das 7 da noite" dito neste turno, em minutos do dia no relógio dele (H152). */
+const soDepoisDe = (input: AgendaGuardInput) => (rotinaLigada() ? horaMinimaDita(input.mensagemDoLead) : null);
+
+/** "Qual fica melhor?" solto: a oferta do código já termina com a pergunta. */
+const SO_A_PERGUNTA = /^\s*(?:e\s+)?qual\s+(?:del[ea]s\s+|dos\s+dois\s+|das\s+duas\s+)?(?:fica|funciona|[ée]|prefere)[^.!?]{0,30}\?\s*$/iu;
 
 function opcoesReais(input: AgendaGuardInput, max = 6): string {
   const agora = input.agora ?? new Date();
@@ -482,15 +504,21 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
     if (diag.invalidas.length > 0) {
       const semHorario = (input.slotsIso || []).length === 0;
       const citados = `"${diag.invalidas.map((i) => i.trecho).join('", "')}"`;
-      const fora = input.ausencia
-        ? ` O lead disse que está fora ou indisponível ${input.ausencia.rotulo}: não ofereça nem cite horário dentro desse período.`
-        : "";
+      const rotina = input.ausencia?.rotina;
+      const fora = rotina
+        ? ` O lead disse: ${input.ausencia!.rotulo}. Não ofereça nem cite outro dia ou outra hora.`
+        : input.ausencia
+          ? ` O lead disse que está fora ou indisponível ${input.ausencia.rotulo}: não ofereça nem cite horário dentro desse período.`
+          : "";
+      const paraEle = soDepoisDe(input) !== null ? ofertaDoTurno(input) : null;
       partes.push(
         semHorario
           ? `você citou dia e hora (${citados}), mas NESTE turno não há horário liberado na agenda. NÃO cite dia nem hora; ${
-              input.ausencia ? "diga em 1 frase que tudo bem e pergunte qual dia e período ficam bons depois disso." : "siga as instruções sobre o próximo passo."
+              rotina
+                ? `diga, com as suas palavras: "${perguntaDaRotina(rotina)}"`
+                : input.ausencia ? "diga em 1 frase que tudo bem e pergunte qual dia e período ficam bons depois disso." : "siga as instruções sobre o próximo passo."
             }${fora}`
-          : `você ofereceu horário que NÃO existe na agenda: ${citados}.${fora} Ofereça SOMENTE horários da lista HORÁRIOS DISPONÍVEIS, copiando dia da semana, data e hora exatamente. Horários reais: ${opcoesReais(input)}.`,
+          : `você ofereceu horário que NÃO existe na agenda: ${citados}.${fora} Ofereça SOMENTE horários da lista HORÁRIOS DISPONÍVEIS, copiando dia da semana, data e hora exatamente. Horários reais: ${opcoesReais(input)}.${paraEle ? ` Para o que ele acabou de pedir: "${paraEle}"` : ""}`,
       );
     }
     if (diag.fusoErrado) {
@@ -562,7 +590,15 @@ Se ele escolheu uma das duas, o horário é o start_time dela, e para agendar va
     if (!oferta && input.ausencia && !novas.some((b) => b.includes("?"))) {
       novas.push("Qual dia e período ficam bons para você depois disso?");
     }
-    resposta.message = novas.length > 0 ? novas : msgs;
+    let finais = ofertaPosta ? novas.filter((b) => b === usarOferta || !SO_A_PERGUNTA.test(b)) : novas;
+    // H152: a agenda não tem o que ele pode. O resto do texto ("domingo fica ótimo então") prometia
+    // o que não existe, e marcar outro dia seria o erro de 24/12: fica só a pergunta.
+    if (!oferta && input.ausencia?.rotina) {
+      finais = [perguntaDaRotina(input.ausencia.rotina)];
+      resposta.actions = (resposta.actions || []).filter((x) => x.type !== "book_appointment" && x.type !== "reschedule_appointment");
+      if (resposta.conversation_status === "booked") resposta.conversation_status = "active";
+    }
+    resposta.message = finais.length > 0 ? finais : msgs;
     ofertaSubstituida = true;
     notas.push(`oferta inválida mantida após refazer: ${usarOferta ? "trocada pela oferta determinística" : "frase com horário removida"}`);
     // oferta inventada + agendamento no mesmo turno: o slot-guard do executor decide o agendamento.

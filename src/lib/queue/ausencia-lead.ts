@@ -24,6 +24,7 @@ import { normalizarFala } from "@/lib/queue/escolha-de-horario";
 import { diaEMes } from "@/lib/queue/datas-lead";
 import { diferencaMinutos } from "@/lib/queue/lead-timezone";
 import { separarTextoDoLead } from "@/lib/queue/remarcacao-pos-handoff";
+import type { RotinaDoLead } from "@/lib/queue/rotina-lead";
 import { lerDias, type MencaoDia } from "@/lib/queue/slot-offer-guard";
 import { weekdayNamePt } from "@/lib/account-assistant/weekday-guard";
 
@@ -570,6 +571,15 @@ export function lerAusencias(falas: readonly FalaDaConversa[], tz: string, agora
 // ---------------------------------------------------------------------------
 // Uso: filtro da lista, texto, janela
 // ---------------------------------------------------------------------------
+
+/** H152: a rotina dele ("só domingo") como ausência: os dias, ou as horas, em que ele nunca pode. */
+export function ausenciasDaRotina(r: RotinaDoLead, tz: string, agora: Date, dias = 45): Ausencia[] {
+  const hoje = Math.floor(minutosNoFuso(agora, tz) / MIN_DIA);
+  return Array.from({ length: dias }, (_, i) => hoje + i)
+    .map((d) => ({ d, fora: r.dias.includes(diaDaSemana(d)) ? (r.desde ?? 0) : (r.depoisDe ?? MIN_DIA) }))
+    .filter((x) => x.fora > 0)
+    .map(({ d, fora }) => ({ ini: d * MIN_DIA, fim: d * MIN_DIA + fora, regra: "rotina", trecho: r.trecho, ditaEm: r.ditaEm }));
+}
 
 /** O horário cai dentro de alguma ausência (no calendário do lead)? */
 export function dentroDaAusencia(iso: string, ausencias: readonly Ausencia[], tz: string): boolean {
