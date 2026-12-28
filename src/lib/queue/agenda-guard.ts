@@ -23,7 +23,8 @@
  * 5. Marcar o que ninguém combinou (H145): depois de oferecer dois horários, o agente do quanto
  *    antes só marca um terceiro se o lead pediu. "A primeira" de um lead da Califórnia virava o
  *    primeiro horário da LISTA, 8 da manhã dele, que ele nunca leu. Refaz 1 vez com as duas
- *    opções; se insistir, não marca e pergunta.
+ *    opções; se insistir, não marca e pergunta. H158: vale para todo agente quando o lead está em
+ *    outro fuso (leu "9:00 AM no seu horário (12:00 PM ET)", disse "às 9" e ia sair às 9 ET).
  */
 
 import type { AIResponse, AIAction } from "@/types/ai";
@@ -32,7 +33,7 @@ import { datasOferecidasNaAusencia, type Ausencia } from "@/lib/queue/ausencia-l
 import { conferirConversaoDeFuso } from "@/lib/queue/conversao-fuso-guard";
 import { falaDeRecusa, leadEscolheuHorario, leadPediuOutroHorario, relogioDaConta, relogioNoFuso, type FalaAnterior } from "@/lib/queue/escolha-de-horario";
 import { lerDatas } from "@/lib/queue/datas-lead";
-import { conferirOfertasDeHorario, falarHorario, lerDias, lerHoras, linhasDaOrdem, ofertaDeterministica, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
+import { conferirOfertasDeHorario, falarHorario, lerDias, lerHoras, linhasDaOrdem, ofertaDeterministica, type OfertaLida, type QuantoAntes } from "@/lib/queue/slot-offer-guard";
 import {
   diferencaMinutos,
   fusoNaFalaDoLead,
@@ -63,6 +64,8 @@ export interface AgendaGuardInput {
   preferirTardeNoite?: boolean;
   /** H140: o agente oferece as opções mais próximas. H145: `ordem` são as duas que o lead acabou de ler. */
   quantoAntes?: (Pick<QuantoAntes, "antecedenciaMin" | "jaOferecidos"> & Partial<Pick<QuantoAntes, "ordem">>) | null;
+  /** H158: as duas opções que o lead de outro fuso acabou de ler, no agente que não é do quanto antes. */
+  ofertaLida?: OfertaLida | null;
   agora?: Date;
   /**
    * H129: reunião FUTURA do lead, a que uma ação de agenda moveria. Só é consultada
@@ -278,6 +281,9 @@ const comoVaiGravar = (a: AIAction, input: AgendaGuardInput): string =>
 
 const estaNaLista = (iso: string, input: AgendaGuardInput) => !!input.slotsIso?.some((s) => isSameSlotInstant(iso, s));
 
+const ofertaQueOLeadLeu = ({ quantoAntes, ofertaLida }: AgendaGuardInput): OfertaLida | null =>
+  quantoAntes?.ordem ? { ordem: quantoAntes.ordem, jaOferecidos: quantoAntes.jaOferecidos } : (ofertaLida ?? null);
+
 /**
  * H145: ações que marcariam um horário que não é nenhum dos dois que o lead acabou de ler, sem ele
  * ter pedido. Com reunião já marcada quem decide é a guarda 4.
@@ -287,8 +293,9 @@ async function marcarSemCombinar(
   input: AgendaGuardInput,
   reuniao: () => Promise<{ inicioIso: string } | null>,
 ): Promise<AIAction[]> {
-  if (!input.quantoAntes?.ordem) return [];
-  const { ordem, jaOferecidos } = input.quantoAntes;
+  const lida = ofertaQueOLeadLeu(input);
+  if (!lida) return [];
+  const { ordem, jaOferecidos } = lida;
   const opcoesIso = ordem.opcoes.flatMap((o) => (o.iso ? [o.iso] : []));
   const ruins = acoesDeAgenda(r).filter((a) => {
     const gravado = comoVaiGravar(a, input);
@@ -320,7 +327,7 @@ function perguntaDaOrdem(barrado: AIAction, input: AgendaGuardInput): string {
   if (jaPerguntamosQual(input) && estaNaLista(gravado, input)) {
     return `${PARA_MARCAR_CERTINHO} posso confirmar ${falarHorario(gravado, input.fusoLista, input.fusoLead)}?`;
   }
-  const livres = input.quantoAntes!.ordem!.opcoes.flatMap((o) => (o.fala ? [o.fala] : []));
+  const livres = ofertaQueOLeadLeu(input)!.ordem.opcoes.flatMap((o) => (o.fala ? [o.fala] : []));
   const pergunta = livres.length > 1 ? `qual fica melhor, ${livres.join(" ou ")}?` : `das duas opções, ainda está livre ${livres[0]}. Posso confirmar?`;
   return `${PARA_MARCAR_CERTINHO} ${pergunta} Se preferir outro, me diga o dia e a hora.`;
 }
@@ -512,7 +519,7 @@ export async function aplicarGuardasDeAgenda(input: AgendaGuardInput): Promise<A
     if (semCombinar.length > 0) {
       partes.push(
         `você agendou ${semCombinar.map((a) => rotulo(a.start_time!)).join(" e ")}, e esse horário o lead não leu nem pediu. O que ele acabou de ler, nesta ordem:
-${linhasDaOrdem(input.quantoAntes!.ordem!)}
+${linhasDaOrdem(ofertaQueOLeadLeu(input)!.ordem)}
 Se ele escolheu uma das duas, o horário é o start_time dela, e para agendar valem as mesmas regras de antes. Se ele pediu outra coisa, NÃO agende neste turno: ofereça no máximo 2 horários da lista, como pergunta.`,
       );
     }

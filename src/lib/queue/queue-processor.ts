@@ -37,7 +37,7 @@ import { resolveForbiddenTerms } from "@/lib/ai/outbound-sanitizer";
 import { transcribeAudioFromUrlVerbose } from "@/lib/ai/audio-transcriber";
 import { slotWindowDays } from "@/lib/queue/slot-window";
 import { antecedenciaMinima, filtrarAntecedencia, ofereceQuantoAntes } from "@/lib/queue/quanto-antes";
-import { horariosJaOferecidos, montarQuantoAntes } from "@/lib/queue/slot-offer-guard";
+import { horariosJaOferecidos, montarQuantoAntes, ordemLidaPeloLead } from "@/lib/queue/slot-offer-guard";
 import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, gravarFusoDoContato, type FusoDaConversa, type LugarDoLead } from "@/lib/queue/fuso-do-contato";
 import { alertarAtendimento, type MotivoAlerta } from "@/lib/queue/alerta-atendimento";
 
@@ -208,7 +208,7 @@ import { agendaComAusencia, falasDaConversa, type AgendaComAusencia } from "@/li
 import { tirarLinkRepetido } from "@/lib/queue/link-repeat-guard";
 import { tirarEcoDoInicio } from "@/lib/queue/eco-guard";
 import { falaSobreOLead, tirarMetaLinguagem } from "@/lib/queue/meta-guard";
-import { fusoDoEstado, fusoNaFalaDoLead } from "@/lib/queue/lead-timezone";
+import { fusoDoEstado, fusoNaFalaDoLead, leadEmOutroFuso } from "@/lib/queue/lead-timezone";
 import { evaluateShouldRespond } from "@/lib/queue/should-respond";
 import { getLocationToken } from "@/lib/ghl/auth";
 import { CrmForaDoArError, ehCrmForaDoAr, LIMITE_DA_LEITURA_MS, motivoDaQueda } from "@/lib/ghl/crm-fora";
@@ -225,6 +225,7 @@ import {
   etiquetaDaEntrada,
   loteTemMensagemDoLead,
 } from "@/lib/queue/entry-by-automation";
+import { ultimaFalaNaConversa } from "@/lib/queue/conversa-anterior";
 import {
   HOLD_REAVALIA_MS,
   decidirEspera,
@@ -256,6 +257,8 @@ export interface QueuedMessage {
   received_at?: string | null;
   /** inbound (lead), system (gatilho reativo) etc. O claim lê a linha inteira. */
   message_direction?: string | null;
+  /** Id da mensagem no CRM (vazio no gatilho reativo). */
+  ghl_message_id?: string | null;
 }
 
 export interface MessageGroup {
@@ -1732,6 +1735,27 @@ async function processGroup(
       log("log", `entrada pela automação: ${group.contactId} sem a etiqueta "${etiquetaEntrada}", a IA atende a 1ª mensagem`);
       silenciar = false;
     }
+    // H157: a fila só conhece o que chegou com a IA ligada. Quem já vinha conversando responde, não chega.
+    if (silenciar && welcomeFlow.respostaNaoEEntrada && locationForBilling?.company_id) {
+      const jaTinhaEscrito = await ultimaFalaNaConversa(
+        new GHLClient(locationForBilling.company_id, group.locationId, COM_O_LEAD_ESPERANDO),
+        { locationId: group.locationId, contactId: group.contactId, conversationId: group.conversationId, lote: group.messages },
+      );
+      if (jaTinhaEscrito) {
+        log("log", `entrada pela automação: ${group.contactId} já tinha escrito em ${jaTinhaEscrito}, é resposta e o turno segue (H157)`);
+        silenciar = false;
+        const { error: logErr } = await supabase.from("execution_log").insert({
+          agent_id: agent.id,
+          conversation_id: group.conversationId,
+          contact_id: group.contactId,
+          location_id: group.locationId,
+          action_type: "entry_is_reply",
+          action_payload: { ultima_mensagem_do_lead: jaTinhaEscrito, messages: group.messages.length, body_preview: group.aggregatedBody.slice(0, 120) },
+          success: true,
+        });
+        if (logErr) console.warn("[Processor] falha ao auditar H157:", logErr.message);
+      }
+    }
     // H141: com o CRM fora, a 1ª mensagem espera na fila enquanto o workflow saúda e o lead já
     // responde. O mesmo lote traz a entrada e os dados que ele mandou: calar os dois deixaria o lead
     // sem resposta até escrever de novo.
@@ -2671,8 +2695,9 @@ async function processGroup(
   // H140: antecedência mínima por agente, e o que já oferecemos ao lead (relido do que saiu).
   const antecedencia = antecedenciaMinima(config as Parameters<typeof antecedenciaMinima>[0]);
   const quantoAntesLigado = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0]);
+  const conferirOfertaLida = !quantoAntesLigado && leadEmOutroFuso(fusoLead?.tz, location.timezone || "America/New_York");
   const falasNossas =
-    (antecedencia > 0 || quantoAntesLigado) && messagesSettled.status === "fulfilled"
+    (antecedencia > 0 || quantoAntesLigado || conferirOfertaLida) && messagesSettled.status === "fulfilled"
       ? agruparFalas((messagesSettled.value?.messages?.messages || []).filter((m) => isChatMessageType(m.messageType)), 20, location.timezone || "America/New_York")
       : [];
   const lerFala = formatoDataDoAgente((config as { personality?: unknown }).personality) === "us" ? deDataAmericana : undefined;
@@ -3005,22 +3030,22 @@ async function processGroup(
 
   // H140: as 2 opções mais próximas, prontas para o modelo. Fica de fora do turno que mexe em
   // reunião marcada e de quem viaja sem dizer até quando (ali a pergunta vem antes da oferta).
-  const quantoAntes = quantoAntesLigado
-    ? montarQuantoAntes({
-        slotsIso: offeredSlotsIso ?? [],
-        fusoLista: locationTz,
-        fusoLead: fusoLead?.tz ?? null,
-        antecedenciaMin: antecedencia,
-        agora: slotsNow,
-        // O que saiu depois da mensagem dele, ele ainda não tinha lido.
-        falas: falasNossas.filter((f) => !(Date.parse(String(f.em)) > limitesDoLote(group).ultima.getTime())),
-        jaOferecidos,
-        ler: lerFala,
-        // A equipe pode ter marcado na mão: a conversa não fica "booked", mas a reunião existe.
-        semOferta: !!modoRemarcacao || convState?.status === "booked" || !!leadHistory?.reunioes?.some((r) => Date.parse(r.inicioIso) > Date.now()) || (!!agendaAusencia?.semVolta && !agendaAusencia.rotulo),
-        citado: separarTextoDoLead(group.aggregatedBody || "").citado,
-      })
-    : null;
+  const oQueOLeadLeu = {
+    slotsIso: offeredSlotsIso ?? [],
+    fusoLista: locationTz,
+    fusoLead: fusoLead?.tz ?? null,
+    agora: slotsNow,
+    // O que saiu depois da mensagem dele, ele ainda não tinha lido.
+    falas: falasNossas.filter((f) => !(Date.parse(String(f.em)) > limitesDoLote(group).ultima.getTime())),
+    jaOferecidos,
+    ler: lerFala,
+    citado: separarTextoDoLead(group.aggregatedBody || "").citado,
+  };
+  // A equipe pode ter marcado na mão: a conversa não fica "booked", mas a reunião existe.
+  const semOferta = !!modoRemarcacao || convState?.status === "booked" || !!leadHistory?.reunioes?.some((r) => Date.parse(r.inicioIso) > Date.now()) || (!!agendaAusencia?.semVolta && !agendaAusencia.rotulo);
+  const quantoAntes = quantoAntesLigado ? montarQuantoAntes({ ...oQueOLeadLeu, antecedenciaMin: antecedencia, semOferta }) : null;
+  // H158: nos outros agentes, só as duas opções que o lead de outro fuso leu (a guarda confere o agendamento).
+  const ordemLida = conferirOfertaLida && !semOferta ? ordemLidaPeloLead(oQueOLeadLeu) : null;
 
   const promptCtx = {
     config,
@@ -3341,6 +3366,7 @@ async function processGroup(
           },
       preferirTardeNoite: (config as { preferred_time_slot?: string | null }).preferred_time_slot === "afternoon_evening",
       quantoAntes,
+      ofertaLida: ordemLida && { ordem: ordemLida, jaOferecidos },
       regenerar: async (diretiva) => {
         const r = await processWithAI({
           systemPrompt,

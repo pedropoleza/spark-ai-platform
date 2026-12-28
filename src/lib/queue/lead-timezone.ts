@@ -291,6 +291,15 @@ export function mesmoFuso(tzA: string, tzB: string, instante: Date = new Date())
   return diferencaMinutos(tzA, tzB, instante) === 0;
 }
 
+/** O relógio do lead marca outra hora que o da conta? Fuso desconhecido ou ilegível = não. */
+export function leadEmOutroFuso(tzLead: string | null | undefined, tzConta: string): boolean {
+  try {
+    return !!tzLead && !mesmoFuso(tzLead, tzConta);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Os dois fusos marcam a mesma hora o ano inteiro? "US/Central" e "America/Chicago" sim;
  * Arizona e Colorado não (o Arizona não tem horário de verão). Nome inválido = não.

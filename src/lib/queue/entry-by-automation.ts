@@ -1,3 +1,4 @@
+import { isChatMessageType } from "@/lib/ghl/message-sources";
 import type { FollowUpConfig } from "@/types/agent";
 
 /**
@@ -19,7 +20,8 @@ import type { FollowUpConfig } from "@/types/agent";
  * Decisão PURA — quem busca os dados é o processor:
  *  - só com a flag ligada;
  *  - só na primeira mensagem do lead (nenhum inbound anterior deste contato na
- *    fila): a resposta ao workflow NÃO é entrada, é continuação;
+ *    fila): a resposta ao workflow NÃO é entrada, é continuação. A fila só conhece
+ *    o que chegou com a IA ligada: ver `ultimaFalaAntesDoLote` (H157);
  *  - nunca em turno proativo nosso (syntheticTrigger) nem depois de "Ativar
  *    IA" no painel (ai_resumed_at) — o operador mandou falar;
  *  - nunca duas vezes (entry_suppressed_at) nem em conversa já ativa.
@@ -161,4 +163,42 @@ export function loteTemMensagemDoLead(
  */
 export function etiquetaAbreEntrada(i: { passouPeloGate: boolean; startOnEntry: boolean }): boolean {
   return !i.passouPeloGate && i.startOnEntry;
+}
+
+/** Quem volta depois disso conta como chegada nova (o clique num anúncio, meses depois). */
+export const JANELA_DA_CONVERSA_MS = 30 * 24 * 3600_000;
+/** O clique e o "oi" de logo depois são a mesma chegada, e o roteiro de boas-vindas dura uns 2 min. */
+const FOLGA_DA_CHEGADA_MS = 3 * 60_000;
+
+export interface MensagemDaConversa {
+  id?: string | null;
+  direction?: string | null;
+  dateAdded?: string | null;
+  messageType?: string | null;
+}
+
+/**
+ * H157 (Márcia, 28/12/2026): quando o lead escreveu pela última vez ANTES deste lote, segundo a
+ * conversa do CRM. ISO, ou null se esta é mesmo a chegada dele.
+ *
+ * A IA ficou desligada no recesso, de 10 a 24/12. Quem chegou nesses dias foi saudado pela
+ * automação e conversou, mas nada disso entrou na fila. Na volta, a resposta dele era a "1ª
+ * mensagem" para a fila: a IA calou e abriu os follow-ups de quem acabou de chegar. O lead de
+ * final 6883 mandou os cinco dados e ia receber, 3 horas depois, o pedido dos mesmos dados.
+ */
+export function ultimaFalaAntesDoLote(
+  mensagens: readonly MensagemDaConversa[],
+  lote: { ids: ReadonlyArray<string | null | undefined>; desde: string | null | undefined },
+): string | null {
+  const recebida = Date.parse(lote.desde ?? "");
+  if (Number.isNaN(recebida)) return null;
+  const doLead = mensagens.filter((m) => m.direction === "inbound" && isChatMessageType(m.messageType) && !Number.isNaN(Date.parse(m.dateAdded ?? "")));
+  // O aviso do CRM pode atrasar minutos: a chegada é a hora da mensagem, não a do aviso.
+  const ids = new Set(lote.ids.filter(Boolean));
+  const doLote = doLead.filter((m) => !!m.id && ids.has(m.id)).map((m) => Date.parse(m.dateAdded!));
+  const chegada = Math.min(recebida, ...doLote);
+  const antes = doLead
+    .map((m) => Date.parse(m.dateAdded!))
+    .filter((t) => t < chegada - FOLGA_DA_CHEGADA_MS && t >= chegada - JANELA_DA_CONVERSA_MS);
+  return antes.length > 0 ? new Date(Math.max(...antes)).toISOString() : null;
 }

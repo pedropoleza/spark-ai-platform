@@ -4,6 +4,15 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-28] Márcia: resposta não é chegada, e a hora é a que o lead leu (H157 e H158)
+
+### Fixed
+- **Quem chegou com a IA desligada e respondeu depois era tratado como recém-chegado:** a IA calava e, 3 horas depois,
+  pedia os dados que a pessoa já tinha mandado. Agora ela confere na conversa se a pessoa já tinha escrito. Liga por
+  agente (`welcome_flow.reply_is_not_entry`).
+- **Lead de outro fuso que aceitava "às 9" podia ser marcado às 9 de Nova York.** Agora só sai o horário que ele leu ou
+  pediu; na dúvida, a IA pergunta. Vale para todos os agentes.
+
 ## [2026-12-24] A IA não se pausa mais por causa de um aviso atrasado (H151)
 
 ### Fixed

@@ -14,7 +14,7 @@ import { tirarLinkRepetido } from "@/lib/queue/link-repeat-guard";
 import { tirarEcoDoInicio } from "@/lib/queue/eco-guard";
 import { falaSobreOLead, tirarMetaLinguagem } from "@/lib/queue/meta-guard";
 import { splitLeadOutbound } from "@/lib/ai/message-splitter";
-import { fusoDoEstado, fusoNaFalaDoLead } from "@/lib/queue/lead-timezone";
+import { fusoDoEstado, fusoNaFalaDoLead, leadEmOutroFuso } from "@/lib/queue/lead-timezone";
 import { processWithAI } from "@/lib/ai/openai-client";
 import type { ConversationTurn } from "@/lib/ai/openai-client";
 import { withRetry } from "@/lib/utils/retry";
@@ -26,7 +26,7 @@ import { lerTokenMarina } from "@/lib/marina-lab/auth";
 import { lerTokenAlves } from "@/lib/alves-lab/auth";
 import { slotWindowDays } from "@/lib/queue/slot-window";
 import { antecedenciaMinima, filtrarAntecedencia, ofereceQuantoAntes } from "@/lib/queue/quanto-antes";
-import { horariosJaOferecidos, montarQuantoAntes } from "@/lib/queue/slot-offer-guard";
+import { horariosJaOferecidos, montarQuantoAntes, ordemLidaPeloLead } from "@/lib/queue/slot-offer-guard";
 import { estadoColetado, fusoDaConversa, fusoParaGravar, gravaFusoNoContato, type FusoDaConversa, type LugarDoLead } from "@/lib/queue/fuso-do-contato";
 import { aplicarGuardaDeDataLead } from "@/lib/queue/lead-day-guard";
 import { deDataAmericana, formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
@@ -500,8 +500,9 @@ export async function POST(request: NextRequest) {
   const lerFalaTeste = formatoDataDoAgente(config.personality) === "us" ? deDataAmericana : undefined;
   const antecedenciaTeste = antecedenciaMinima(config as Parameters<typeof antecedenciaMinima>[0]);
   const quantoAntesLigadoTeste = ofereceQuantoAntes(config as Parameters<typeof ofereceQuantoAntes>[0]);
+  const conferirOfertaLidaTeste = !quantoAntesLigadoTeste && leadEmOutroFuso(fusoLeadTeste?.tz, locationTz);
   const jaOferecidosTeste =
-    (antecedenciaTeste > 0 || quantoAntesLigadoTeste) && slotsNaJanelaTeste
+    (antecedenciaTeste > 0 || quantoAntesLigadoTeste || conferirOfertaLidaTeste) && slotsNaJanelaTeste
       ? horariosJaOferecidos(falasNossasTeste, extractSlotIsoList(slotsNaJanelaTeste), locationTz, { fusoLead: fusoLeadTeste?.tz, ler: lerFalaTeste })
       : [];
   const comAntecedencia = (s: Record<string, unknown>) => filtrarAntecedencia(s, slotsNow, antecedenciaTeste, jaOferecidosTeste);
@@ -551,20 +552,22 @@ export async function POST(request: NextRequest) {
   })();
 
   // H140: as 2 opções mais próximas (paridade com o processor; aqui não existe turno de remarcação).
+  const oQueOLeadLeuTeste = {
+    slotsIso: offeredSlotsIsoTeste ?? [],
+    fusoLista: locationTz,
+    fusoLead: fusoLeadTeste?.tz ?? null,
+    agora: slotsNow,
+    falas: falasNossasTeste,
+    jaOferecidos: jaOferecidosTeste,
+    ler: lerFalaTeste,
+    citado: separarTextoDoLead(message || "").citado,
+  };
+  const semOfertaTeste = !!reuniaoMarcadaTeste || (!!agendaAusenciaTeste?.semVolta && !agendaAusenciaTeste.rotulo);
   const quantoAntesTeste = quantoAntesLigadoTeste
-    ? montarQuantoAntes({
-        slotsIso: offeredSlotsIsoTeste ?? [],
-        fusoLista: locationTz,
-        fusoLead: fusoLeadTeste?.tz ?? null,
-        antecedenciaMin: antecedenciaTeste,
-        agora: slotsNow,
-        falas: falasNossasTeste,
-        jaOferecidos: jaOferecidosTeste,
-        ler: lerFalaTeste,
-        semOferta: !!reuniaoMarcadaTeste || (!!agendaAusenciaTeste?.semVolta && !agendaAusenciaTeste.rotulo),
-        citado: separarTextoDoLead(message || "").citado,
-      })
+    ? montarQuantoAntes({ ...oQueOLeadLeuTeste, antecedenciaMin: antecedenciaTeste, semOferta: semOfertaTeste })
     : null;
+  // H158 (paridade com o processor).
+  const ordemLidaTeste = conferirOfertaLidaTeste && !semOfertaTeste ? ordemLidaPeloLead(oQueOLeadLeuTeste) : null;
 
   const promptCtx = {
     config,
@@ -695,6 +698,7 @@ export async function POST(request: NextRequest) {
       reuniaoMarcada: async () => reuniaoMarcadaTeste,
       preferirTardeNoite: (config as { preferred_time_slot?: string | null }).preferred_time_slot === "afternoon_evening",
       quantoAntes: quantoAntesTeste,
+      ofertaLida: ordemLidaTeste && { ordem: ordemLidaTeste, jaOferecidos: jaOferecidosTeste },
       regenerar: async (diretiva) => {
         const r = await processWithAI({
           systemPrompt,

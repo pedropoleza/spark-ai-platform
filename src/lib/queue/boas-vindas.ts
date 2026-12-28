@@ -39,6 +39,8 @@ export interface WelcomeFlowConfig {
   holdMaxMs: number;
   /** Silencia o 1º turno da IA quando o lead só confirmou o roteiro. */
   silenceAck: boolean;
+  /** H157: antes de calar a "1ª mensagem", confere na conversa se o lead já tinha escrito. */
+  respostaNaoEEntrada: boolean;
 }
 
 export const HOLD_MAX_MS_PADRAO = 240_000;
@@ -57,12 +59,17 @@ export const ACK_JANELA_MS = 20 * 60_000;
 export function lerWelcomeFlow(config: { welcome_flow?: unknown } | null | undefined): WelcomeFlowConfig {
   const raw = (config?.welcome_flow ?? null) as Record<string, unknown> | null;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { holdTag: null, holdMaxMs: HOLD_MAX_MS_PADRAO, silenceAck: false };
+    return { holdTag: null, holdMaxMs: HOLD_MAX_MS_PADRAO, silenceAck: false, respostaNaoEEntrada: false };
   }
   const tag = typeof raw.hold_tag === "string" ? raw.hold_tag.trim().toLowerCase() : "";
   const seg = Number(raw.hold_max_seconds);
   const holdMaxMs = Number.isFinite(seg) && seg > 0 ? Math.min(seg * 1000, HOLD_MAX_MS_TETO) : HOLD_MAX_MS_PADRAO;
-  return { holdTag: tag || null, holdMaxMs, silenceAck: raw.silence_ack_after_welcome === true };
+  return {
+    holdTag: tag || null,
+    holdMaxMs,
+    silenceAck: raw.silence_ack_after_welcome === true,
+    respostaNaoEEntrada: raw.reply_is_not_entry === true,
+  };
 }
 
 export interface EsperaInput {
