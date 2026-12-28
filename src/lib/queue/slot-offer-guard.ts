@@ -599,15 +599,25 @@ export function montarQuantoAntes(p: {
   const leitura = { fusoLead: p.fusoLead, agora: p.agora, ler: p.ler };
   const ultima = ultimaOfertaLivre(p.falas, p.slotsIso, p.fusoLista, leitura);
   const falar = (isos: readonly string[]) => isos.map((s) => falarHorario(s, p.fusoLista, p.fusoLead)).filter(Boolean);
-  // Respondeu citando outra mensagem nossa: "a primeira" é a daquela, e quem entende é o modelo.
-  const citouOutra = !!p.citado && !normalizarFala(p.falas[0]?.texto ?? "").includes(normalizarFala(p.citado).replace(/\s*(\.{3}|…)$/, ""));
-  const lidas = citouOutra ? null : ordemDaOferta(p.falas, p.slotsIso, p.fusoLista, leitura);
   return {
     ...base,
     opcoes: falar(novas),
     ultimaOferta: ultima && ultima.join() !== novas.join() ? falar(ultima) : null,
-    ordem: lidas && ordemFalada(lidas, p.slotsIso, p.fusoLista, p.fusoLead),
+    ordem: ordemLidaPeloLead({ ...p, ...leitura }),
   };
+}
+
+/** O que o lead acabou de ler: as duas opções e, de antes, o que já oferecemos e ainda está livre. */
+export type OfertaLida = Pick<QuantoAntes, "jaOferecidos"> & { ordem: OrdemDaOferta };
+
+/** As duas opções da nossa última fala, como o lead leu; null na dúvida (ver `ordemDaOferta`). */
+export function ordemLidaPeloLead(
+  p: LeituraDasFalas & { falas: readonly FalaAnterior[]; slotsIso: readonly string[]; fusoLista: string; citado?: string },
+): OrdemDaOferta | null {
+  // Respondeu citando outra mensagem nossa: "a primeira" é a daquela, e quem entende é o modelo.
+  if (p.citado && !normalizarFala(p.falas[0]?.texto ?? "").includes(normalizarFala(p.citado).replace(/\s*(\.{3}|…)$/, ""))) return null;
+  const lidas = ordemDaOferta(p.falas, p.slotsIso, p.fusoLista, p);
+  return lidas && ordemFalada(lidas, p.slotsIso, p.fusoLista, p.fusoLead ?? null);
 }
 
 function ordemFalada([a, b]: [OpcaoLida, OpcaoLida], slotsIso: readonly string[], fusoLista: string, fusoLead: string | null): OrdemDaOferta {

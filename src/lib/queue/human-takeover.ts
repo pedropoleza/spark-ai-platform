@@ -523,6 +523,27 @@ export function dialogoDaEquipe<T extends MensagemDoHistoricoGhl>(
   return false;
 }
 
+/**
+ * H160 (Márcia, 28/12/2026): a equipe escreveu para o lead ANTES de a IA falar com ele?
+ *
+ * Onde a IA nunca falou, a ladder do F52 lê a última saída como automação de entrada (Marcela
+ * Lana), porque o celular da equipe chega ao CRM como "api" sem usuário, igual a uma integração.
+ * Na conta em que a boas-vindas é um workflow do CRM essa dúvida não existe: ela vem marcada como
+ * "workflow", e o que sobra é a equipe. Sem isto o lembrete de 3 h saiu por cima da mensagem que
+ * a equipe tinha mandado à mão, quase com o mesmo texto (final 0142).
+ *
+ * Só responde enquanto a IA não falou: depois disso quem decide é o F52. `desdeMs` deixa de fora a
+ * conversa velha (o cliente antigo que clica num anúncio), e a auto-resposta de segundos não conta.
+ */
+export function equipeAntesDaIa<T extends MensagemDoHistoricoGhl>(
+  mensagens: T[],
+  ia: { textos: string[]; ids: string[]; midiaNossaEm?: string[] },
+  desdeMs: number,
+): T | null {
+  if (ia.textos.length > 0) return null;
+  return contatoDaEquipe(mensagens, ia, (m) => !(Date.parse(String(m.dateAdded)) >= desdeMs) || ehRespostaDeRobo(m, mensagens));
+}
+
 /** MC-7 (caso Geralda, 2026-07-28): humano com mais de 72h não pausa no F52. */
 export const HUMANO_VELHO_MS = 72 * 60 * 60 * 1000;
 

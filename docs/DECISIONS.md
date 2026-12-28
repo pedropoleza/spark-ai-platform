@@ -2112,3 +2112,73 @@ nessa conta: 43 certas, 3 em contatos nossos de teste e 6 leads calados por enga
 min de silêncio depois de agendar). Consertar faz a IA falar mais depois do agendamento, e isso pede teste próprio.
 
 **Testes:** `scripts/test-h151-eco-atrasado.ts` (32, com os avisos reais da Ellen; no código anterior, 5 falham).
+
+## H157 (2026-12-28): quem já vinha conversando responde, não chega
+
+**O que aconteceu.** A IA da Márcia ficou desligada de 10 a 24/12, a pedido dela. Quem chegou nesses dias foi saudado
+pela automação e conversou, mas nada entrou na fila da IA. Na volta, a resposta dessas pessoas era a "1ª mensagem" para
+a entrada pela automação (H90), que só olhava a fila: a IA calou e abriu os follow-ups de quem acabou de chegar. Em
+28/12 o lead de final 6883 mandou os cinco dados e ia receber, 3 horas depois, o pedido dos mesmos dados; o de final
+0142 respondeu "Ok" e entrou na mesma fila. Não é só do recesso: em 09/10 a de final 5830 mandou os dados 5 dias depois
+da saudação e ficou 17 dias sem resposta.
+
+**Decisão.** Antes de calar, a IA lê a conversa no CRM (`ultimaFalaNaConversa`, em `queue/conversa-anterior.ts`). Se o
+lead já tinha escrito nos últimos 30 dias, o turno segue pelas regras de sempre: a IA responde, ou se pausa porque a
+equipe já escreveu à mão. Fica em `execution_log` como `entry_is_reply`.
+
+- **Opt-in por agente:** `agent_configs.welcome_flow.reply_is_not_entry = true`. Sem migração, e tirar a chave desliga.
+- **Por que não para todos.** Na Jussara, em 196 das 215 entradas caladas que não são clique de anúncio a conta já tinha
+  escrito para a pessoa: campanha ou conversa que a equipe dela tocava (li uma amostra de 60). Cerca de 100 passariam a
+  ter resposta da IA. Pode ser bom ou ruim para ela, e essa escolha não é nossa.
+- **Medido nas 634 entradas caladas da Márcia desde 05/09:** 600 continuam chegada e 32 viram resposta, todas de quem
+  tinha escrito antes (27 pela mensagem; as 5 da etiqueta, H125, não passam por aqui). Duas não deram para ler.
+- **A hora que conta é a da mensagem, não a do aviso** (que chega até 20 min depois), e os 3 min anteriores são a mesma
+  chegada: o clique e o "oi" de logo depois.
+- **Depois de 30 dias é chegada nova:** quem volta por outro anúncio meses depois.
+- **CRM fora do ar: vale a fila,** ou seja, cala como antes. Quase sempre é chegada de verdade, e falar por cima da
+  saudação é o defeito que o H90 consertou.
+
+**Testes:** `scripts/test-h157-resposta-nao-e-entrada.ts` (24).
+
+## H158 (2026-12-28): a hora que o lead aceitou é a que ele leu
+
+**O que aconteceu.** A lead da Califórnia (final 1772, Márcia) leu "às 9:00 AM no seu horário (12:00 PM ET) ou às 11:00
+AM no seu horário (2:00 PM ET)", respondeu "Pode ser amanhã às 9:00" e a IA marcou 9 da manhã de Nova York, 6 da manhã
+dela. A equipe viu e corrigiu na manhã seguinte.
+
+**Decisão.** A conferência do H145 (depois de oferecer dois horários, só marca um terceiro se o lead pediu) existia, mas
+só no agente do quanto antes. Agora vale para todo agente quando o relógio do lead é outro (`leadEmOutroFuso`): o turno é
+refeito uma vez com as duas opções e o horário de cada uma; se o modelo insistir, não marca e pergunta.
+
+- **Só entra quando a nossa última fala tem duas opções claras,** com o horário da conta escrito em cada uma. No mesmo
+  fuso, com reunião já marcada ou em turno sem agendamento, nada muda.
+- **Medido nas 53 marcações com lead de estado fora do horário do leste desde 15/09:** pararia uma, a dela. As outras
+  oito com duas opções claras passam, e as demais não são avaliadas. Li uma a uma as 15 em que a hora dita bate com o
+  relógio da conta: desde o H115 (03/11), só esta estava errada.
+- **Custo:** uma chamada a mais ao modelo, só quando ia marcar errado.
+
+**Testes:** `scripts/test-h158-hora-que-o-lead-leu.ts` (20, com a oferta e a resposta reais).
+
+## H160 (2026-12-28): a mensagem da equipe conta mesmo antes de a IA falar
+
+**O que aconteceu.** Em 28/12, entre 8:20 e 8:36, a equipe da Márcia mandou à mão o lembrete para 11 leads que chegaram com
+a IA desligada. Às 11:36 a IA mandou quase o mesmo texto para a de final 0142, e a cliente avisou do risco de bloqueio do
+número. A trava "1 dono por conversa" do follow-up (F52) não segurou: onde a IA nunca falou, a última saída é lida como
+automação de entrada, porque o celular da equipe chega ao CRM como "api" sem usuário, igual a uma integração.
+
+**Decisão.** Opt-in `agent_configs.welcome_flow.team_before_ai = true`, para a conta em que a boas-vindas é um workflow do
+CRM: ali ela vem marcada como "workflow", e o que sobra é a equipe (`equipeAntesDaIa`).
+
+- **No lembrete:** a equipe escreveu desde o dia da chegada, a sequência é encerrada (`followup_skipped`, `team_before_ai`).
+- **No turno do lead:** se ele só confirmou ("Ok"), a IA não entra (`team_ack_silenced`), uma vez só, como no H135. Sem
+  isto o H157 trocaria o lembrete repetido de 3 horas depois por um pedido repetido 1 minuto depois.
+- **Dado ou pergunta a IA responde,** mesmo com a equipe por perto. O de final 6883 mandou os cinco dados 2 min depois da
+  equipe e ficou horas sem ninguém oferecer horário. Por isso não usei a espera de 60 min do handoff.
+- **Conversa velha não conta:** só a partir de 24 h antes da chegada. Auto-resposta em menos de 15 s também não.
+- **Medido nos 120 primeiros lembretes da Márcia que saíram sem a IA ter falado, desde 29/10:** seguraria 4, os dois de
+  28/12 e dois em que a equipe tinha mandado áudio 27 e 39 min antes. Os outros 116 saem como hoje.
+
+**Fica de fora:** Bruno (Alves Cury), que também abre pela automação mas com cópias do SMS no WhatsApp; e a Jussara, que já
+usa o modo estrito (H105). Sem migração; tirar a chave desliga.
+
+**Testes:** `scripts/test-h160-equipe-antes-da-ia.ts`.
