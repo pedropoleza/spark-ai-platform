@@ -41,6 +41,8 @@ export interface WelcomeFlowConfig {
   silenceAck: boolean;
   /** H157: antes de calar a "1ª mensagem", confere na conversa se o lead já tinha escrito. */
   respostaNaoEEntrada: boolean;
+  /** H160: a mensagem da equipe conta mesmo antes de a IA falar (celular da equipe, sem usuário no CRM). */
+  equipeAntesDaIa: boolean;
 }
 
 export const HOLD_MAX_MS_PADRAO = 240_000;
@@ -59,7 +61,7 @@ export const ACK_JANELA_MS = 20 * 60_000;
 export function lerWelcomeFlow(config: { welcome_flow?: unknown } | null | undefined): WelcomeFlowConfig {
   const raw = (config?.welcome_flow ?? null) as Record<string, unknown> | null;
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    return { holdTag: null, holdMaxMs: HOLD_MAX_MS_PADRAO, silenceAck: false, respostaNaoEEntrada: false };
+    return { holdTag: null, holdMaxMs: HOLD_MAX_MS_PADRAO, silenceAck: false, respostaNaoEEntrada: false, equipeAntesDaIa: false };
   }
   const tag = typeof raw.hold_tag === "string" ? raw.hold_tag.trim().toLowerCase() : "";
   const seg = Number(raw.hold_max_seconds);
@@ -69,6 +71,7 @@ export function lerWelcomeFlow(config: { welcome_flow?: unknown } | null | undef
     holdMaxMs,
     silenceAck: raw.silence_ack_after_welcome === true,
     respostaNaoEEntrada: raw.reply_is_not_entry === true,
+    equipeAntesDaIa: raw.team_before_ai === true,
   };
 }
 
@@ -231,6 +234,20 @@ export interface ConfirmacaoInput {
   agora: Date;
 }
 
+/** O lote sem o corpo sintético dos gatilhos reativos. */
+function falasDoLead(mensagens: ConfirmacaoInput["mensagens"], ehCorpoSintetico: (corpo: string) => boolean) {
+  return mensagens.filter((m) => {
+    const corpo = (m.message_body ?? "").trim();
+    return !(corpo && ehCorpoSintetico(corpo) && !m.audio_url && !(m.media_attachments?.length));
+  });
+}
+
+/** O lead só confirmou ("Ok", "👍")? Dado, pergunta, áudio ou anexo = não. */
+export function loteSoConfirma(mensagens: ConfirmacaoInput["mensagens"], ehCorpoSintetico: (corpo: string) => boolean): boolean {
+  const doLead = falasDoLead(mensagens, ehCorpoSintetico);
+  return doLead.length > 0 && doLead.every((m) => !m.audio_url && !(m.media_attachments?.length) && ehSoConfirmacao(m.message_body));
+}
+
 /**
  * Silencia o 1º turno da IA depois da entrada pela automação quando o lote do
  * lead é só confirmação, dentro da janela da boas-vindas.
@@ -241,17 +258,8 @@ export function deveCalarConfirmacaoDaBoasVindas(i: ConfirmacaoInput): boolean {
   if (!i.entrySuppressedAt || i.iaJaFalou || i.jaCalouAntes) return false;
   const entrada = Date.parse(i.entrySuppressedAt);
   if (!Number.isFinite(entrada)) return false;
-  const doLead = i.mensagens.filter((m) => {
-    const corpo = (m.message_body ?? "").trim();
-    return !(corpo && i.ehCorpoSintetico(corpo) && !m.audio_url && !(m.media_attachments?.length));
-  });
-  if (doLead.length === 0) return false;
-  for (const m of doLead) {
-    if (m.audio_url) return false;
-    if (Array.isArray(m.media_attachments) && m.media_attachments.length > 0) return false;
-    if (!ehSoConfirmacao(m.message_body)) return false;
-  }
-  const ultima = doLead
+  if (!loteSoConfirma(i.mensagens, i.ehCorpoSintetico)) return false;
+  const ultima = falasDoLead(i.mensagens, i.ehCorpoSintetico)
     .map((m) => (m.received_at ? Date.parse(m.received_at) : NaN))
     .filter((t) => Number.isFinite(t))
     .sort((a, b) => b - a)[0];

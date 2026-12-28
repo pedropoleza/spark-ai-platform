@@ -3,7 +3,7 @@ import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { buildSystemPrompt, buildRuntimeContext, buildResponseJsonSchema } from "@/lib/ai/sales-prompt-builder";
 import { formatAvailableSlots, filterSlotsToBusinessHours } from "@/lib/ai/slots-format";
 import { extractSlotIsoList } from "@/lib/ai/slot-guard";
-import { extractAiSentTexts, extractAiSentIds, decidirPausaPeloHistorico } from "@/lib/queue/human-takeover";
+import { extractAiSentTexts, extractAiSentIds, decidirPausaPeloHistorico, equipeAntesDaIa, JANELA_DIALOGO_MS } from "@/lib/queue/human-takeover";
 import { assembleSystemPrompt, isUnifiedMotorEnabled, templateKeyForAgentType } from "@/lib/agent-platform/assembler";
 import { processWithAI } from "@/lib/ai/openai-client";
 import type { ImageInput, ConversationTurn } from "@/lib/ai/openai-client";
@@ -229,6 +229,7 @@ import { ultimaFalaNaConversa } from "@/lib/queue/conversa-anterior";
 import {
   HOLD_REAVALIA_MS,
   decidirEspera,
+  loteSoConfirma,
   deveCalarConfirmacaoDaBoasVindas,
   entradaTemRespostaDoLead,
   lerWelcomeFlow,
@@ -2410,6 +2411,46 @@ async function processGroup(
       retomadaManualEmMs: freshResumedAt ? new Date(freshResumedAt).getTime() : 0,
       agoraMs: Date.now(),
     });
+
+    // H160: a equipe pediu os dados à mão e o lead respondeu só "Ok". Quem está com ele é a
+    // equipe, e a IA pediria a mesma coisa um minuto depois. Dado ou pergunta ela responde.
+    if (
+      !decisao.motivo &&
+      welcomeFlow.equipeAntesDaIa &&
+      !group.syntheticTrigger &&
+      loteSoConfirma(group.messages, isReactiveTriggerBody)
+    ) {
+      const daEquipe = equipeAntesDaIa(
+        histMsgs,
+        { textos: extractAiSentTexts(aiSends), ids: extractAiSentIds(aiSends) },
+        Date.now() - JANELA_DIALOGO_MS,
+      );
+      const religadaDepois = !!freshResumedAt && Date.parse(String(daEquipe?.dateAdded)) <= Date.parse(freshResumedAt);
+      // Uma vez só, como no H135: o "Oi?" depois do silêncio é atendido. Erro de leitura = atende.
+      const { count: jaCalou, error: jaCalouErr } =
+        daEquipe && !religadaDepois
+          ? await supabase
+              .from("execution_log")
+              .select("id", { count: "exact", head: true })
+              .eq("agent_id", agent.id)
+              .eq("contact_id", group.contactId)
+              .eq("action_type", "team_ack_silenced")
+          : { count: null, error: null };
+      if (daEquipe && !religadaDepois && !jaCalouErr && !jaCalou) {
+        log("log", `H160: a equipe escreveu para ${group.contactId} em ${daEquipe.dateAdded} e o lead só confirmou, a IA não entra`);
+        const { error: logErr } = await supabase.from("execution_log").insert({
+          agent_id: agent.id,
+          conversation_id: group.conversationId || convId || "",
+          contact_id: group.contactId,
+          location_id: group.locationId,
+          action_type: "team_ack_silenced",
+          action_payload: { equipe_em: daEquipe.dateAdded, messages_swallowed: group.messages.length, body_preview: group.aggregatedBody.slice(0, 120) },
+          success: true,
+        });
+        if (logErr) console.warn("[Processor] falha ao auditar H160:", logErr.message);
+        return;
+      }
+    }
 
     // MC-7 (caso Geralda, review Marcia 2026-07-28): humano com mais de 72h não
     // pausa (a Geralda foi pausada em 27/07 por uma msg humana de 30/06). Só registra.

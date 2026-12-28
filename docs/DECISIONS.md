@@ -2159,3 +2159,26 @@ refeito uma vez com as duas opções e o horário de cada uma; se o modelo insis
 
 **Testes:** `scripts/test-h158-hora-que-o-lead-leu.ts` (20, com a oferta e a resposta reais).
 
+## H160 (2026-12-28): a mensagem da equipe conta mesmo antes de a IA falar
+
+**O que aconteceu.** Em 28/12, entre 8:20 e 8:36, a equipe da Márcia mandou à mão o lembrete para 11 leads que chegaram com
+a IA desligada. Às 11:36 a IA mandou quase o mesmo texto para a de final 0142, e a cliente avisou do risco de bloqueio do
+número. A trava "1 dono por conversa" do follow-up (F52) não segurou: onde a IA nunca falou, a última saída é lida como
+automação de entrada, porque o celular da equipe chega ao CRM como "api" sem usuário, igual a uma integração.
+
+**Decisão.** Opt-in `agent_configs.welcome_flow.team_before_ai = true`, para a conta em que a boas-vindas é um workflow do
+CRM: ali ela vem marcada como "workflow", e o que sobra é a equipe (`equipeAntesDaIa`).
+
+- **No lembrete:** a equipe escreveu desde o dia da chegada, a sequência é encerrada (`followup_skipped`, `team_before_ai`).
+- **No turno do lead:** se ele só confirmou ("Ok"), a IA não entra (`team_ack_silenced`), uma vez só, como no H135. Sem
+  isto o H157 trocaria o lembrete repetido de 3 horas depois por um pedido repetido 1 minuto depois.
+- **Dado ou pergunta a IA responde,** mesmo com a equipe por perto. O de final 6883 mandou os cinco dados 2 min depois da
+  equipe e ficou horas sem ninguém oferecer horário. Por isso não usei a espera de 60 min do handoff.
+- **Conversa velha não conta:** só a partir de 24 h antes da chegada. Auto-resposta em menos de 15 s também não.
+- **Medido nos 120 primeiros lembretes da Márcia que saíram sem a IA ter falado, desde 29/10:** seguraria 4, os dois de
+  28/12 e dois em que a equipe tinha mandado áudio 27 e 39 min antes. Os outros 116 saem como hoje.
+
+**Fica de fora:** Bruno (Alves Cury), que também abre pela automação mas com cópias do SMS no WhatsApp; e a Jussara, que já
+usa o modo estrito (H105). Sem migração; tirar a chave desliga.
+
+**Testes:** `scripts/test-h160-equipe-antes-da-ia.ts`.

@@ -4,6 +4,14 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-28] Márcia: a mensagem da equipe conta mesmo antes de a IA falar (H160)
+
+### Fixed
+- **O lembrete automático saía por cima da mensagem que a equipe tinha acabado de mandar pelo celular**, quando a IA ainda
+  não tinha falado com aquele lead. Agora a sequência é encerrada. Liga por agente (`welcome_flow.team_before_ai`).
+- **"Ok" para a equipe não é deixa para a IA pedir os mesmos dados de novo.** Quem manda dado ou pergunta continua sendo
+  atendido na hora.
+
 ## [2026-12-28] Márcia: resposta não é chegada, e a hora é a que o lead leu (H157 e H158)
 
 ### Fixed
