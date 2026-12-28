@@ -173,7 +173,8 @@ export function substituirRotuloDeAudio(
 }
 import { processMediaAttachments, type ProcessedMedia } from "@/lib/ai/media-processor";
 import type { MediaAttachment } from "@/lib/ai/media-extractor";
-import { scheduleFollowUps } from "@/lib/queue/follow-up-scheduler";
+import { canalFechaEm24h, scheduleFollowUps } from "@/lib/queue/follow-up-scheduler";
+import { decidirVoltaUnica } from "@/lib/queue/pedido-de-tempo-io";
 import { generateSummaryNote } from "@/lib/queue/summary-note-generator";
 import { trackAndCharge } from "@/lib/billing/charge";
 import { pickTriggeredDataFieldRules, executeReactionRules } from "@/lib/ai/reaction-engine";
@@ -3926,6 +3927,27 @@ async function processGroup(
       followUpConfig: config.follow_up_config,
       naoAntesDe,
     });
+  } else if (config.follow_up_config?.enabled && finalStatus === "stale" && !group.syntheticTrigger) {
+    // H159 (Márcia, 26/12/2026): "no momento estou ocupado" encerrava a conversa como "adiou" e a
+    // IA nunca mais chamava. Quem só pediu tempo recebe um toque, e só um, no prazo que pediu.
+    const volta = await decidirVoltaUnica(supabase, {
+      agentId: agent.id,
+      locationId: group.locationId,
+      contactId: group.contactId,
+      tz: fusoLead?.tz || locationTz,
+      janelaDe24h: canalFechaEm24h(group.channel, config),
+    });
+    log("log", volta.para ? `H159 volta única em ${volta.para.toISOString()}` : `H159 sem volta (${volta.motivo})`);
+    if (volta.para) {
+      await scheduleFollowUps({
+        agentId: agent.id,
+        locationId: group.locationId,
+        contactId: group.contactId,
+        conversationId: group.conversationId,
+        followUpConfig: config.follow_up_config,
+        umaVezEm: volta.para,
+      });
+    }
   }
 
   // 11a. Reacoes a dados coletados (on_data_field_set).

@@ -14,8 +14,11 @@
  *   - "ocupado": não pode falar agora ("estou trabalhando", "estou dirigindo"): 4 h;
  *   - "data": empurrou para outra semana ou outro mês: espera chegar.
  *
- * Só ADIA toque, nunca cria. Puro, sem I/O. Medido nas falas reais (ver DECISIONS H155).
+ * O pedido só ADIA toque; quem cria é a `voltaUnica` (H159), e só um, para a conversa que se
+ * encerrou porque o lead adiou. Puro, sem I/O. Medido nas falas reais (ver DECISIONS H155 e H159).
  */
+
+import { ajustarParaJanela } from "@/lib/queue/janela-de-envio";
 
 export type GrauDaEspera = "volta" | "ocupado" | "data";
 
@@ -29,6 +32,8 @@ export interface PedidoDeTempo {
   trecho: string;
   /** O que ele escreveu, para o texto do toque da volta. */
   fala: string;
+  /** "Me liga mais tarde": é a gente que chama, e na hora que ele disse. */
+  nosChamamos?: boolean;
 }
 
 export interface FalaDoLead {
@@ -43,6 +48,8 @@ export const ESPERA_VOLTA_MS = 20 * HORA_MS;
 export const ESPERA_OCUPADO_MS = 4 * HORA_MS;
 /** "Janeiro é melhor", dito em novembro, ainda merece o toque em janeiro; "ano que vem", dito em junho, não. */
 export const ESPERA_MAXIMA_MS = 60 * DIA_MS;
+/** H159: "vou analisar e te aviso", com a conversa encerrada, dá três dias antes da volta. */
+export const VOLTA_SEM_DATA_MS = 3 * DIA_MS;
 /** Falas a menos disto uma da outra são o mesmo fôlego ("perdi um pneu", "obrigado"). */
 const MESMO_FOLEGO_MS = 10 * 60_000;
 
@@ -193,6 +200,26 @@ function diaPrometido(trecho: string, em: Date, tz: string): Date | null {
   return novaDaManha(p, p.y, p.m, p.d + falta + 1, false);
 }
 
+const MESES = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+/** "Chego só depois do dia 15 de novembro", "volto dia 5". Exige "dia" ou o mês: "volto às 5" não é data. */
+const QUE_DIA = new RegExp(
+  `\\b(depois|apos|a partir|so|volto|retorno|chego)\\b[^?.!\\n\\d]{0,15}\\b(?:dia (\\d{1,2})(?: de (${MESES.join("|")}))?|(\\d{1,2}) de (${MESES.join("|")}))\\b`,
+);
+
+/** H159: a manhã seguinte ao dia que ele marcou (segunda, se cair no fim de semana). */
+function diaMarcado(limpo: string, em: Date, tz: string): Date | null {
+  const m = QUE_DIA.exec(limpo);
+  const dia = Number(m?.[2] || m?.[4]);
+  if (!m || !(dia >= 1 && dia <= 31)) return null;
+  const p = paredeDe(em, tz);
+  const nomeDoMes = m[3] || m[5];
+  const mes = nomeDoMes ? MESES.indexOf(nomeDoMes) + 1 : p.m;
+  const passou = mes < p.m || (mes === p.m && dia <= p.d);
+  const espera = m[1] === "a partir" ? dia : dia + 1;
+  // sem o mês é o próximo dia 15; com o mês, o próximo novembro
+  return nomeDoMes ? novaDaManha(p, p.y + (passou ? 1 : 0), mes, espera, true) : novaDaManha(p, p.y, mes + (passou ? 1 : 0), espera, true);
+}
+
 /** Uma fala do lead pede tempo? Devolve até quando esperar, ou null. */
 export function lerPedidoDeTempo(texto: string | null | undefined, em: Date, tz: string): PedidoDeTempo | null {
   if (!texto || texto.length > 1200) return null;
@@ -215,13 +242,13 @@ export function lerPedidoDeTempo(texto: string | null | undefined, em: Date, tz:
   if (chama) {
     const p = paredeDe(em, tz);
     const ate = /amanha/.test(chama.achado) ? novaDaManha(p, p.y, p.m, p.d + 1, false) : mais(ESPERA_OCUPADO_MS);
-    return { grau: "ocupado", em, ate, trecho: chama.trecho, fala };
+    return { grau: "ocupado", em, ate, trecho: chama.trecho, fala, nosChamamos: true };
   }
 
   const volta = achar(VOLTA) ?? (POR_ESCRITO.test(limpo) ? null : achar(CORRIDO));
   if (volta) {
     if (JA.test(volta.trecho)) return { grau: "ocupado", em, ate: mais(ESPERA_OCUPADO_MS), trecho: volta.trecho, fala };
-    const prometido = diaPrometido(volta.trecho, em, tz);
+    const prometido = diaMarcado(limpo, em, tz) ?? diaPrometido(volta.trecho, em, tz);
     if (prometido) return { grau: "data", em, ate: prometido, trecho: volta.trecho, fala };
     return { grau: "volta", em, ate: mais(ESPERA_VOLTA_MS), trecho: volta.trecho, fala };
   }
@@ -265,7 +292,10 @@ export function ultimoPedidoDeTempo(falas: readonly FalaDoLead[], agora: Date, t
       const limpo = limpar(f.texto);
       const mesmoFolego = f.em.getTime() - anterior <= MESMO_FOLEGO_MS;
       const voltou = mesmoFolego ? DESFAZ.test(limpo) || (vigente.grau === "ocupado" && SEGUE_ESCREVENDO.test(limpo)) : !soCortesia(limpo);
+      // "deixo para quando chegar em casa" e, na mensagem seguinte, "chego só depois do dia 15"
+      const marcado = !voltou && mesmoFolego ? diaMarcado(limpo, f.em, tz) : null;
       if (voltou) vigente = null;
+      else if (marcado && marcado > vigente.ate) vigente = { ...vigente, grau: "data", ate: marcado };
     }
     anterior = f.em.getTime();
   }
@@ -285,4 +315,82 @@ export function destinoDoToque(pedido: PedidoDeTempo, agora: Date, proximoToque:
   if (proximoToque && proximoToque.getTime() <= pedido.ate.getTime() + FOLGA_MS[pedido.grau]) return { acao: "pular" };
   if (pedido.ate.getTime() - pedido.em.getTime() > ESPERA_MAXIMA_MS) return { acao: "pular" };
   return { acao: "adiar", para: pedido.ate };
+}
+
+/**
+ * H159: número do toque que sai sozinho, fora da sequência. É a marca que separa a volta dos
+ * toques antigos, que a conversa encerrada continua cancelando.
+ */
+export const TOQUE_DA_VOLTA = 0;
+
+/** Encerrou com educação ou perdeu a paciência: perto de um pedido de tempo, vale mais que ele. */
+const NAO_VOLTAR = new RegExp(
+  [
+    "\\bnao precis(?:o|a|amos)\\b(?! (?:ser|se)\\b)",
+    "\\bnao,? por (?:agora|enquanto|hora|ora)\\b",
+    "\\b(?:por (?:agora|enquanto|hora|ora)|no momento|agora),? nao,?(?: (?:muito )?(?:obrig|obg|brig|vlw|valeu|quero|tenho interesse)| ?[.!]| *$)",
+    "\\b(?:desisti|esquece|numero errado|ja (?:fechei|contratei|resolvi))\\b",
+    "\\bdeixa (?:(?:pra|para) la|quieto)\\b|\\bta de boa\\b",
+    "\\b(?:te|lhe) pedi\\b|\\bja (?:(?:te|lhe) (?:disse|falei|avisei|expliquei)|(?:disse|avisei) que)\\b|\\bnao insist",
+    "\\bmuito caro\\b|\\bsem condic|\\bnao (?:posso|consigo|tenho como) pagar\\b",
+  ].join("|"),
+  "m",
+);
+/** "Não não", "não, obrigada": a linha inteira é a recusa. */
+const SO_NAO = /^(?:nao[ ,.!]*)+(?:(?:muito )?(?:obrig|obg|brig|vlw|valeu).*)?$/;
+/** Ele volta ainda hoje: a manhã seguinte já serve. */
+const LOGO = /\b(?:hoje|hj|mais tarde|mas tarde|(?:a|de) (?:tarde|noite)|anoite|logo mais|daqui a pouco)\b/;
+/** Pediu tempo, a gente chamou, e em menos disto ele pediu de novo: não se insiste. */
+const INSISTENCIA_MS = 7 * DIA_MS;
+
+/** Recusou ou perdeu a paciência perto do pedido, ou depois dele? Então ninguém volta a chamar. */
+export function recusouJuntoDoPedido(falas: readonly FalaDoLead[], pedido: PedidoDeTempo): boolean {
+  return falas.some((f) => {
+    const depois = new Date(f.em).getTime() - pedido.em.getTime();
+    if (!(depois >= -MESMO_FOLEGO_MS)) return false;
+    const limpo = limpar(f.texto || "");
+    // um "não" antes do pedido é resposta a uma pergunta nossa ("você fuma?"); depois dele, é recusa
+    return RECUSA.test(limpo) || DESPEDIDA.test(limpo) || NAO_VOLTAR.test(limpo) || (depois > 0 && SO_NAO.test(limpo));
+  });
+}
+
+export type VoltaUnica =
+  | { para: Date; pedido: PedidoDeTempo }
+  | { para: null; motivo: "sem_pedido" | "recusa" | "ja_voltou" | "insistencia" | "fora_do_prazo" | "janela_do_canal" };
+
+/**
+ * H159 (Márcia, 26/12/2026): "eu procuro conversar mais tarde, no momento estou ocupado"
+ * encerrou a conversa como "adiou" e a IA nunca mais chamou. Quando dá para chamar UMA vez,
+ * e quando: na data que ele disse, ou na hora em que pediu que a gente chamasse; na manhã
+ * seguinte, se está ocupado ou volta ainda hoje; em três dias, se vai pensar. `toques` são os
+ * follow-ups que já saíram; `janelaDe24h`, o canal que só aceita mensagem nossa até 24 h depois
+ * da última dele.
+ */
+export function voltaUnica(
+  falas: readonly FalaDoLead[],
+  agora: Date,
+  tz: string,
+  opts: { toques?: readonly Date[]; janelaDe24h?: boolean } = {},
+): VoltaUnica {
+  const pedido = ultimoPedidoDeTempo(falas, agora, tz);
+  if (!pedido) return { para: null, motivo: "sem_pedido" };
+  const pediu = pedido.em.getTime();
+  const lidas = falas.map((f) => ({ texto: f.texto, em: new Date(f.em), t: new Date(f.em).getTime() })).filter((f) => f.t <= agora.getTime());
+  if (recusouJuntoDoPedido(falas, pedido)) return { para: null, motivo: "recusa" };
+
+  const toques = (opts.toques ?? []).map((d) => d.getTime());
+  if (toques.some((t) => t > pediu)) return { para: null, motivo: "ja_voltou" };
+  const insistimos = toques.some(
+    (t) => t < pediu && pediu - t <= INSISTENCIA_MS && lidas.some((f) => f.t < t && t - f.t <= ESPERA_MAXIMA_MS && lerPedidoDeTempo(f.texto, f.em, tz)),
+  );
+  if (insistimos) return { para: null, motivo: "insistencia" };
+
+  const cedo = pedido.grau === "ocupado" || opts.janelaDe24h || LOGO.test(pedido.trecho);
+  const naHoraDele = pedido.grau === "data" || pedido.nosChamamos;
+  const alvo = naHoraDele ? pedido.ate.getTime() : pediu + (cedo ? ESPERA_VOLTA_MS : VOLTA_SEM_DATA_MS);
+  if (alvo <= agora.getTime() || alvo - pediu > ESPERA_MAXIMA_MS) return { para: null, motivo: "fora_do_prazo" };
+  const para = ajustarParaJanela(new Date(alvo), tz);
+  const ultima = Math.max(...lidas.map((f) => f.t));
+  if (opts.janelaDe24h && para.getTime() - ultima >= DIA_MS) return { para: null, motivo: "janela_do_canal" };
+  return { para, pedido };
 }
