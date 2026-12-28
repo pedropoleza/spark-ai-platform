@@ -30,7 +30,8 @@ import { executeReactionRules } from "@/lib/ai/reaction-engine";
 import type { FollowUpConfig, AutomationRule } from "@/types/agent";
 import { ajustarParaJanela, espacarNaJanela } from "@/lib/queue/janela-de-envio";
 import { fusoDoEstado } from "@/lib/queue/lead-timezone";
-import { respeitarPedidoDeTempo } from "@/lib/queue/pedido-de-tempo-io";
+import { pedidoDeTempoLigado, respeitarPedidoDeTempo } from "@/lib/queue/pedido-de-tempo-io";
+import { TOQUE_DA_VOLTA } from "@/lib/queue/pedido-de-tempo";
 import { formatoDataDoAgente, paraDataAmericana } from "@/lib/queue/data-americana";
 // Caso Alves Cury 2026-08-31: guardas determinísticas do follow-up (pergunta
 // repetida + rótulo de dia relativo). Regra em prompt não segurou — ver
@@ -193,6 +194,11 @@ export async function scheduleFollowUps(params: {
    * disso (e a janela noturna leva para a manhã seguinte).
    */
   naoAntesDe?: Date | null;
+  /**
+   * H159: a conversa se encerrou porque o lead adiou. Em vez da sequência, um toque
+   * só, nesta hora (na janela de envio), com o número `TOQUE_DA_VOLTA`.
+   */
+  umaVezEm?: Date;
 }): Promise<void> {
   const { agentId, locationId, contactId, conversationId, followUpConfig } = params;
 
@@ -284,7 +290,18 @@ export async function scheduleFollowUps(params: {
 
     // Monta a sequência nova e insere em LOTE (era N inserts separados).
     const rows: Array<Record<string, unknown>> = [];
-    if (followUpConfig.mode === "manual") {
+    if (params.umaVezEm) {
+      rows.push({
+        agent_id: agentId,
+        location_id: locationId,
+        contact_id: contactId,
+        conversation_id: conversationId,
+        attempt_number: TOQUE_DA_VOLTA,
+        scheduled_at: espacarNaJanela([params.umaVezEm], tzJanela)[0].toISOString(),
+        custom_message: null,
+        status: "pending",
+      });
+    } else if (followUpConfig.mode === "manual") {
       const quando = naJanela(followUpConfig.manual_steps.map((step) => step.delay_minutes));
       for (let i = 0; i < followUpConfig.manual_steps.length; i++) {
         const step = followUpConfig.manual_steps[i];
@@ -405,6 +422,18 @@ function channelHasSessionWindow(channel?: string): boolean {
   return channel === "Instagram" || channel === "WhatsApp" || channel === "Facebook";
 }
 
+/** H159: depois de 24 h não há por onde chamar (no WhatsApp com a saída pelo SMS, H123, há). */
+export function canalFechaEm24h(
+  channel: string | undefined,
+  config: { follow_up_config?: unknown; enabled_channels?: unknown },
+): boolean {
+  const pelaConta =
+    (config.follow_up_config as { fallback_sms_after_window?: boolean } | null)?.fallback_sms_after_window === true &&
+    Array.isArray(config.enabled_channels) &&
+    (config.enabled_channels as string[]).includes("SMS");
+  return channelHasSessionWindow(channel) && !(channel === "WhatsApp" && pelaConta);
+}
+
 const diaEMes = (d: Date, tz: string) => d.toLocaleDateString("pt-BR", { timeZone: tz, day: "2-digit", month: "2-digit" });
 
 /**
@@ -483,7 +512,11 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
         .single();
 
       const completedStatuses = ["qualified", "booked", "disqualified", "handed_off", "stale"];
-      if (convState && completedStatuses.includes(convState.status)) {
+      // H159: a volta única nasce com a conversa já encerrada como "adiou". Só ela passa: os
+      // toques antigos da sequência continuam sendo cancelados aqui.
+      const ehVolta = followUp.attempt_number === TOQUE_DA_VOLTA;
+      const adiouComVolta = ehVolta && convState?.status === "stale" && pedidoDeTempoLigado();
+      if (convState && completedStatuses.includes(convState.status) && !adiouComVolta) {
         // Objetivo cumprido, cancelar todos os follow-ups
         await supabase
           .from("scheduled_followups")
@@ -714,7 +747,9 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
         .gt("received_at", followUp.created_at)
         .limit(1);
 
-      if (recentMessages && recentMessages.length > 0) {
+      // H159: "obrigada 🙏" depois do pedido não é resposta. Para a volta única, quem diz se o lead
+      // voltou é a leitura do pedido, logo abaixo.
+      if (recentMessages && recentMessages.length > 0 && !ehVolta) {
         // Lead respondeu → cancelar TODA a sequência pendente deste contato (não só
         // o toque atual). Fix 2026-06-21: antes só cancelava status="processing"
         // (o atual), deixando os pending irmãos vivos pra reprocessar/atropelar nos
@@ -859,6 +894,21 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
         conversationId: (convState as { conversation_id?: string } | null)?.conversation_id || "",
       });
       if (espera.parou) continue;
+      // H159: a volta só sai com o pedido na mão. Sem ele (o lead retomou o assunto, a leitura
+      // falhou ou a chave foi desligada), a conversa segue encerrada, como sempre foi.
+      if (ehVolta && !espera.pedido) {
+        await supabase.from("scheduled_followups").update({ status: "cancelled" }).eq("id", followUp.id);
+        await supabase.from("execution_log").insert({
+          agent_id: followUp.agent_id,
+          conversation_id: (convState as { conversation_id?: string } | null)?.conversation_id || "",
+          contact_id: followUp.contact_id,
+          location_id: followUp.location_id,
+          action_type: "followup_skipped",
+          action_payload: { attempt_number: followUp.attempt_number, reason: "volta_sem_pedido" },
+          success: true,
+        });
+        continue;
+      }
       // O texto conta os toques que o lead recebeu, e não os que a espera pulou: sem isto o
       // primeiro toque da volta sairia com o tom de despedida do #4.
       const numeroNoTexto = espera.pedido ? espera.jaSairam + 1 : followUp.attempt_number;
@@ -1178,6 +1228,7 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
                 fala: espera.pedido.fala,
                 em: diaEMes(espera.pedido.em, location.timezone || "America/New_York"),
                 ate: diaEMes(espera.pedido.ate, location.timezone || "America/New_York"),
+                unico: ehVolta,
               }
             : undefined,
         });

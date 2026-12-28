@@ -1571,9 +1571,10 @@ interface FollowUpPromptContext {
   mensagemSugerida?: string;
   /**
    * H155: o lead pediu tempo e o prazo já passou. Sem dizer isto, a regra "o lead ADIOU,
-   * fique quieto" valeria para sempre e o toque da volta não sairia.
+   * fique quieto" valeria para sempre e o toque da volta não sairia. `unico` (H159): a
+   * conversa já estava encerrada e não vem outro toque depois deste.
    */
-  pedidoDeTempo?: { fala: string; em: string; ate: string };
+  pedidoDeTempo?: { fala: string; em: string; ate: string; unico?: boolean };
 }
 
 export function buildFollowUpPrompt(ctx: FollowUpPromptContext): string {
@@ -1620,7 +1621,7 @@ ${ctx.config.specialist_name ? `Se precisar escalar, mencione que ${ctx.config.s
     ? `\n\n## O LEAD PEDIU TEMPO, E O PRAZO JÁ PASSOU
 Em ${ctx.pedidoDeTempo.em} ele escreveu: "${sanitize(ctx.pedidoDeTempo.fala, 200)}". O prazo de espera terminou em ${ctx.pedidoDeTempo.ate} e ele ainda não voltou.
 A regra "o lead ADIOU" da lista abaixo já foi cumprida por essa espera: ela não é motivo para ficar quieto agora.
-Este é o toque da volta: retome de leve, sem cobrar resposta e sem perguntar por que ele sumiu.`
+Este é o toque da volta: retome de leve, sem cobrar resposta e sem perguntar por que ele sumiu.${ctx.pedidoDeTempo.unico ? "\nÉ o único toque que ele vai receber: retome o assunto de onde parou, em uma frase, e deixe a porta aberta." : ""}`
     : "";
 
   // H73: o texto do admin é o PADRÃO deste toque — o modelo só o troca quando

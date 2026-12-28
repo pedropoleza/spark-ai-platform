@@ -4,6 +4,14 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 
 ---
 
+## [2026-12-28] Quem só pediu tempo recebe um retorno, e um só (H159)
+
+### Fixed
+- **A IA nunca mais chamava quem dizia "estou ocupado" ou "te aviso depois".** Ela encerrava a conversa e o follow-up
+  morria junto. Agora volta uma vez: na manhã seguinte para quem está ocupado, em três dias para quem vai pensar, ou no dia
+  que a pessoa disse. Quem recusou, mesmo com educação, continua sem ser chamado.
+- "Só chego depois do dia 15" e "volto dia 5" passam a valer como data.
+
 ## [2026-12-27] Quando o lead pede tempo, a IA espera (H155)
 
 ### Fixed

@@ -17,7 +17,7 @@ export interface AIResponse {
   actions: AIAction[];
   internal_notes: string;
   collected_data: Record<string, string>;
-  conversation_status: "active" | "qualified" | "booked" | "disqualified" | "handed_off";
+  conversation_status: "active" | "qualified" | "booked" | "disqualified" | "handed_off" | "stale";
 }
 
 export interface AIProcessingResult {

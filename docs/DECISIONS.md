@@ -2154,3 +2154,48 @@ dias e 61 nunca mais.
 do Claude não vale mais. Ler os primeiros toques depois de publicar.
 
 **Testes:** `scripts/test-h155-pediu-tempo.ts` (134: as frases reais e o runner andando no relógio).
+
+## H159 (2026-12-28): quem só pediu tempo recebe um retorno, e um só
+
+**O que aconteceu.** Um lead da Márcia escreveu, em 26/12 às 8h53, "eu procuro conversar mais tarde, no momento estou
+ocupado". O prompt manda encerrar a conversa como `stale` quando o lead adia, e foi o que o modelo fez. Conversa encerrada
+não agenda follow-up, e o runner cancela os que já existiam: a IA nunca mais chamaria, e a Márcia viu isso como "o
+follow-up não está sendo feito". O H155 não cobre este caso, porque ele só adia toque que existe.
+
+**Decisão.** Ao encerrar como `stale`, o código lê o pedido de tempo com o mesmo leitor do H155 e, se couber, agenda um
+toque só (`voltaUnica`, em `queue/pedido-de-tempo.ts`):
+
+| O que o lead disse | Quando a IA volta |
+|---|---|
+| Uma data ("semana que vem", "depois do Natal", "só chego depois do dia 15") | às 9h do dia, no relógio dele |
+| Que a gente chame ("me liga mais tarde", "amanhã você me chama") | 4 h depois, ou às 9h do dia seguinte |
+| Que está ocupado, ou que volta ainda hoje | 20 h depois, quase sempre a manhã seguinte |
+| Que vai pensar, ver ou avisar | 3 dias depois |
+
+Sempre entre 8h e 21h no relógio do lead.
+
+- **Ninguém volta a chamar** quem recusou ou perdeu a paciência junto do pedido ou depois dele ("no momento não
+  precisamos", "agora não, obrigada", "está muito caro", "te pedi um tempo"), quem já recebeu um toque depois de pedir, e
+  quem pediu de novo em até 7 dias depois de ser chamado. Também não há volta quando a hora já passou, quando fica a mais
+  de 60 dias, ou quando o canal fecha em 24 h antes dela (Instagram, Facebook e WhatsApp oficial sem a saída do H123).
+- **A conversa continua encerrada.** Manter `active` traria de volta a sequência inteira, até sete toques, para quem pediu
+  tempo. Ela só reabre quando o lead escreve.
+- **O toque leva o número 0** (`TOQUE_DA_VOLTA`). É o que separa a volta dos toques antigos, que a conversa encerrada
+  segue cancelando, e o que a deixa fora de `disqualify_after_final`. Sem migração: a tabela não restringe o número.
+- **Na hora de sair, tudo é lido de novo.** "Obrigada" não derruba a volta. Recusa, assunto retomado ou leitura do banco
+  com erro derrubam, com `followup_skipped` e `volta_sem_pedido` no registro; equipe na conversa e reunião marcada
+  derrubam pelas checagens de sempre. Aqui a falha cala, ao contrário do H155: sem a volta, tudo fica como sempre foi.
+- **O texto é escrito na hora,** mesmo em conta com textos fixos ("me manda seus dados" não serve para quem pediu tempo), e
+  o prompt ganha uma linha: é o único toque, retome em uma frase e deixe a porta aberta.
+- **O leitor aprendeu o dia do mês** ("volto dia 5", "a partir do dia 10"), inclusive quando ele vem na mensagem seguinte.
+  Vale também para o H155.
+- `LEAD_PEDIU_TEMPO_DISABLED=1` desliga os dois.
+
+**Medido** nas 31 conversas encerradas como `stale` desde 15/10, em todas as contas, lidas uma a uma: 15 ganhariam a
+volta (uma ou duas por semana), 11 não têm pedido de tempo, 4 têm recusa e 1 já tinha sido chamada depois de pedir. Nas
+9.059 falas dos últimos 60 dias, o dia do mês não mudou a leitura de nenhuma.
+
+**Falta conferir com o Claude.** A linha nova do prompt não rodou com o modelo de produção, porque a chave de teste não
+vale mais. Ler as primeiras voltas depois de publicar.
+
+**Testes:** `scripts/test-h159-volta-unica.ts` (76: as frases reais, e a fila e o runner de produção andando no relógio).
