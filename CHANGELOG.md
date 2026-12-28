@@ -16,6 +16,23 @@ Histórico organizado por feature/bugfix. Versionamento semântico informal — 
 - **Pausa que passa sozinha**, por agente (`handoff_policy.resume_after_human_silence`): quando alguém da equipe escreve, a IA
   espera o tempo configurado (60 minutos por padrão) e volta a responder, sem ninguém religar. Desligada em todos.
 
+## [2026-12-28] Márcia: a mensagem da equipe conta mesmo antes de a IA falar (H160)
+
+### Fixed
+- **O lembrete automático saía por cima da mensagem que a equipe tinha acabado de mandar pelo celular**, quando a IA ainda
+  não tinha falado com aquele lead. Agora a sequência é encerrada. Liga por agente (`welcome_flow.team_before_ai`).
+- **"Ok" para a equipe não é deixa para a IA pedir os mesmos dados de novo.** Quem manda dado ou pergunta continua sendo
+  atendido na hora.
+
+## [2026-12-28] Márcia: resposta não é chegada, e a hora é a que o lead leu (H157 e H158)
+
+### Fixed
+- **Quem chegou com a IA desligada e respondeu depois era tratado como recém-chegado:** a IA calava e, 3 horas depois,
+  pedia os dados que a pessoa já tinha mandado. Agora ela confere na conversa se a pessoa já tinha escrito. Liga por
+  agente (`welcome_flow.reply_is_not_entry`).
+- **Lead de outro fuso que aceitava "às 9" podia ser marcado às 9 de Nova York.** Agora só sai o horário que ele leu ou
+  pediu; na dúvida, a IA pergunta. Vale para todos os agentes.
+
 ## [2026-12-24] A IA não se pausa mais por causa de um aviso atrasado (H151)
 
 ### Fixed

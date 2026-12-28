@@ -20,7 +20,10 @@ import {
   extractAiSentIds,
   saidaQueDecide,
   contatoDaEquipe,
+  equipeAntesDaIa,
+  JANELA_DIALOGO_MS,
 } from "@/lib/queue/human-takeover";
+import { lerWelcomeFlow } from "@/lib/queue/boas-vindas";
 import { reportError } from "@/lib/admin-signals/report-error";
 import { regraQueDesliga, descreveRegra, type ContatoParaRegras } from "@/lib/queue/deactivation";
 import { checkContactExclusion } from "@/lib/queue/targeting";
@@ -1056,6 +1059,14 @@ export async function processScheduledFollowUps(): Promise<{ sent: number; error
           if ((config as { skip_if_team_contacted?: boolean | null }).skip_if_team_contacted === true) {
             const equipe = contatoDaEquipe(ghlMsgs, { textos: aiTexts, ids: sentIds, midiaNossaEm: ourMediaAtIso });
             if (equipe) motivoDoPulo = "team_contact";
+          }
+          // H160: a sequência aberta na ENTRADA corre sem a IA ter falado, e aí o gate
+          // abaixo não reconhece o celular da equipe. Vale a partir do dia da chegada.
+          if (!motivoDoPulo && lerWelcomeFlow(config as { welcome_flow?: unknown }).equipeAntesDaIa) {
+            const desde = Date.parse(String(followUp.created_at)) - JANELA_DIALOGO_MS;
+            if (equipeAntesDaIa(ghlMsgs, { textos: aiTexts, ids: sentIds, midiaNossaEm: ourMediaAtIso }, desde)) {
+              motivoDoPulo = "team_before_ai";
+            }
           }
           if (!motivoDoPulo) {
             const lastOutbound = saidaQueDecide(ghlMsgs, { ourMediaAtIso });
