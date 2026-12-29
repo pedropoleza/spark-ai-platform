@@ -2113,6 +2113,44 @@ min de silêncio depois de agendar). Consertar faz a IA falar mais depois do age
 
 **Testes:** `scripts/test-h151-eco-atrasado.ts` (32, com os avisos reais da Ellen; no código anterior, 5 falham).
 
+## H154 (2026-12-27): a IA não entra na conversa que a equipe já leva, e a pausa pode passar sozinha
+
+**O que aconteceu.** Duas queixas opostas sobre a mesma regra (F52: a equipe escreveu, a IA para).
+
+- **A IA entrou por cima.** Alves Cury, 26/12: a equipe falava com a Josy desde 21/12 e tinha escrito 12 min antes. A IA,
+  que nunca tinha falado com ela, mandou "Vamos agendar logo então" e perguntou o estado. Onde a IA nunca falou, a regra
+  pedia 2 respostas da equipe nas últimas 24 h (H132), lia só as 20 últimas mensagens e ignorava a saída "api", que é como
+  o celular da equipe aparece nas contas do nosso motor. Em 60 dias, das 616 primeiras entradas da IA, 10 foram por cima
+  da equipe: 7 respondendo o lead e 3 por gatilho nosso.
+- **A IA parou e não voltou.** Vergus: um áudio do celular da equipe pausava a conversa para sempre, e o cliente pediu para
+  isso acabar. Desligar a regra seria pior: dos 86 turnos calados desde 15/11, em 70 alguém da equipe tinha escrito na
+  última hora. Só nos outros 16 a equipe já não estava na conversa.
+
+**Decisão.**
+
+- **No turno do lead, a conversa da equipe vale por 30 dias e conta a saída "api"** (`DIALOGO_NO_TURNO_DO_LEAD`). Continua
+  pedindo 2 respostas, cada uma 15 s ou mais depois do lead, e a última há no máximo 72 h (MC-7). Turno proativo segue com
+  a leitura curta: ali alguém pediu a IA pela etiqueta ou pela etapa.
+- **Busca maior só quando muda a decisão** (`precisaDeMaisHistorico`): página cheia, a IA nunca falou e a conversa da equipe
+  não aparece. Seriam 12 buscas em 60 dias na frota. Se falhar, decide com as 20.
+- **Pausa que passa sozinha** (`handoff_policy.resume_after_human_silence`, opt-in, ausente em todos os agentes): a IA espera
+  os minutos de `skip_if_human_replied_within_minutes` depois da última mensagem da equipe e volta a responder. Não grava
+  pausa e não avisa ninguém, porque não há o que religar; o outro silêncio de 60 min (`human_replied_recently`) também para
+  de avisar. O aviso de "o lead pediu uma pessoa" continua. No log é `should_respond_skip` com `equipe_conversando:Nmin`. As
+  "mensagens que pausam o bot" continuam pausando de vez.
+- **O que o lead escreve durante a espera não é respondido depois dela.** Nos 27 turnos de lead assim, a equipe voltou em
+  25, e nos outros 2 não havia pergunta. Responder uma hora depois seria, quase sempre, responder um "Ok".
+- **O botão da conversa lê igual ao turno.** E deixou de mostrar DESLIGADO quando a equipe não escreve há mais de 72 h: a IA
+  já voltava a responder ali (MC-7), e quem olhava o botão achava que não.
+
+**Fica de fora:** a entrada por gatilho nosso em cima da equipe; o modo estrito (H105), que continua definitivo; e a chave na
+tela, que hoje é gravada direto na configuração (salvar o agente a preserva). A IA também não ouve o áudio que a equipe manda:
+depois da espera, ela continua só pelo que está escrito. E o e-mail automático do calendário, que sai com o usuário da conta,
+segue contando como a equipe: em 60 dias decidiu 1 das 106 pausas pelo histórico, e ali a equipe tinha marcado a reunião à mão.
+
+**Testes:** `scripts/test-h154-equipe-na-conversa.ts` (71), com as 7 conversas reais sem o texto. Tirar do código, um a um, 37
+pedaços: os testes pegam os 37. A regra nova rodada sobre as 616 entradas reais não calou ninguém que devia ser atendido.
+
 ## H157 (2026-12-28): quem já vinha conversando responde, não chega
 
 **O que aconteceu.** A IA da Márcia ficou desligada de 10 a 24/12, a pedido dela. Quem chegou nesses dias foi saudado

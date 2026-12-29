@@ -64,7 +64,8 @@ export function evaluateShouldRespond(
       return {
         decision: "skip",
         reason: `human_replied_recently:${Math.round(mins)}min`,
-        notify_rep: policy.notify_rep_via_sparkbot,
+        // H154: se a IA volta sozinha depois da espera, não há o que avisar a cada turno.
+        notify_rep: policy.notify_rep_via_sparkbot && !policy.resume_after_human_silence,
         suggested_action: `O rep respondeu há ${Math.round(mins)} min. Aguardando ele continuar.`,
       };
     }

@@ -13,9 +13,11 @@ import {
   saidaQueDecide,
   contatoDaEquipe,
   dialogoDaEquipe,
+  DIALOGO_NO_TURNO_DO_LEAD,
+  HUMANO_VELHO_MS,
 } from "@/lib/queue/human-takeover";
 import { checkContactMatchesTargeting, normalizeTargeting } from "@/lib/queue/targeting";
-import type { TargetingRules } from "@/types/agent";
+import { esperaDepoisDaEquipeMin, type HandoffPolicy, type TargetingRules } from "@/types/agent";
 
 export const LEAD_FACING_TYPES = ["sales_agent", "recruitment_agent", "custom_agent"] as const;
 
@@ -155,13 +157,17 @@ export async function computeContactDrivingState(args: {
   // 2. Config (auto_pause + targeting).
   const { data: cfg } = await supabase
     .from("agent_configs")
-    .select("auto_pause_on_human_message, skip_if_team_contacted, targeting_rules")
+    .select("auto_pause_on_human_message, skip_if_team_contacted, targeting_rules, handoff_policy")
     .eq("agent_id", agentId)
     .maybeSingle();
   const autoPause = (cfg as { auto_pause_on_human_message?: boolean } | null)?.auto_pause_on_human_message === true;
   // H105: modo "equipe falou, a IA não entra" — o pill conclui igual ao runtime.
   const estrito = (cfg as { skip_if_team_contacted?: boolean | null } | null)?.skip_if_team_contacted === true;
   const targetingRules = (cfg as { targeting_rules?: TargetingRules } | null)?.targeting_rules ?? null;
+  // H154: até quando a mensagem da equipe segura a IA, igual ao runtime: 72 h (MC-7), ou a espera do
+  // agente quando a pausa passa sozinha. O modo estrito não tem prazo.
+  const esperaMin = esperaDepoisDaEquipeMin((cfg as { handoff_policy?: HandoffPolicy | null } | null) ?? {});
+  const seguraAteMs = estrito ? Infinity : Math.min(HUMANO_VELHO_MS, (esperaMin ?? Infinity) * 60_000);
 
   // 3. Humano assumiu? (última outbound do GHL não é da IA, mais recente que o
   //    "ligar manual"). Só quando a conta quer auto-pause-on-human. Fail-open.
@@ -178,7 +184,8 @@ export async function computeContactDrivingState(args: {
       if (human?.isHuman) {
         const resumedAt = convState?.ai_resumed_at ? new Date(convState.ai_resumed_at).getTime() : 0;
         const outboundAt = human.at ? new Date(human.at).getTime() : 0;
-        if (!resumedAt || outboundAt > resumedAt) {
+        const passou = !!human.at && Date.now() - outboundAt > seguraAteMs;
+        if ((!resumedAt || outboundAt > resumedAt) && !passou) {
           return { driving: false, reason: "human_handling" };
         }
       }
@@ -228,7 +235,8 @@ async function lastOutboundIsHuman(args: {
   const resp = await ghlClient
     .get<{ messages?: { messages?: Array<{ id?: string; direction: string; body?: string; dateAdded: string; userId?: string; source?: string; messageType?: string }> } }>(
       `/conversations/${convId}/messages`,
-      { locationId },
+      // H154: a mesma distância que o runtime alcança (o modo estrito segue com a página de 20).
+      args.estrito ? { locationId } : { locationId, limit: "100" },
     )
     .catch(() => null);
   const msgs = resp?.messages?.messages || [];
@@ -262,8 +270,9 @@ async function lastOutboundIsHuman(args: {
     aiTexts,
     // H56: paridade com o runtime — id do nosso envio nunca é "humano".
     sentIds,
-    // H132: paridade com o runtime (equipe conversando onde a IA nunca falou).
-    dialogoDaEquipe: aiTexts.length === 0 && dialogoDaEquipe(msgs, { textos: aiTexts, ids: sentIds }),
+    // H132/H154: paridade com o runtime (equipe conversando onde a IA nunca falou).
+    dialogoDaEquipe:
+      aiTexts.length === 0 && dialogoDaEquipe(msgs, { textos: aiTexts, ids: sentIds }, Date.now(), DIALOGO_NO_TURNO_DO_LEAD),
   });
   return { isHuman, at: lastOutbound.dateAdded };
 }

@@ -262,6 +262,13 @@ export interface HandoffPolicy {
   enabled: boolean;
   /** Se rep humano respondeu nesse intervalo, bot silencia. */
   skip_if_human_replied_within_minutes: number;
+  /**
+   * H154 (Vergus, dez/2026): a pausa por "a equipe escreveu" passa sozinha. A IA espera os minutos
+   * de `skip_if_human_replied_within_minutes` depois da última mensagem da equipe e volta a
+   * responder, sem gravar pausa e sem aviso. Só age com `enabled` e `auto_pause_on_human_message`
+   * ligados. Ausente = pausa definitiva, como a frota sempre teve.
+   */
+  resume_after_human_silence?: boolean;
   /** Lead pediu "falar com humano" → bot silencia + notifica. */
   skip_if_lead_requested_human: boolean;
   /** Quando skip, manda msg pro rep dono via SparkBot. */
@@ -326,6 +333,12 @@ export function getLeadHistoryConfig(c: { lead_history_config?: LeadHistoryConfi
 
 export function getHandoffPolicy(c: { handoff_policy?: HandoffPolicy | null }): HandoffPolicy {
   return { ...DEFAULT_HANDOFF_POLICY, ...(c.handoff_policy || {}) };
+}
+
+/** H154: minutos que a IA espera depois da equipe; null = a pausa não passa sozinha (padrão). */
+export function esperaDepoisDaEquipeMin(c: { handoff_policy?: HandoffPolicy | null }): number | null {
+  const p = getHandoffPolicy(c);
+  return p.enabled && p.resume_after_human_silence === true ? p.skip_if_human_replied_within_minutes : null;
 }
 
 /** Snapshot do contexto histórico do lead carregado do Spark Leads. */

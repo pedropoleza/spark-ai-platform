@@ -84,7 +84,7 @@ import { COM_O_LEAD_ESPERANDO, GHLClient } from "@/lib/ghl/client";
 import { LIMITE_DA_LEITURA_MS } from "@/lib/ghl/crm-fora";
 import { withDeadline } from "@/lib/utils/deadline";
 import { regraQueDesliga, descreveRegra, type ContatoParaRegras } from "@/lib/queue/deactivation";
-import type { DeactivationRule } from "@/types/agent";
+import { esperaDepoisDaEquipeMin, type DeactivationRule } from "@/types/agent";
 import { extractAudioUrl } from "@/lib/ai/audio-transcriber";
 import { extractMediaAttachments } from "@/lib/ai/media-extractor";
 import { processMessageQueue } from "@/lib/queue/queue-processor";
@@ -418,7 +418,7 @@ export async function POST(request: NextRequest) {
           // — sales+recruitment). Trocado por array + pick first.
           const { data: pickedArr } = await supabaseAdmin
             .from("agents")
-            .select("id, agent_configs(handoff_messages, auto_pause_on_human_message)")
+            .select("id, agent_configs(handoff_messages, auto_pause_on_human_message, handoff_policy)")
             .in("id", stateAgentIds)
             .eq("status", "active")
             .limit(1);
@@ -429,7 +429,7 @@ export async function POST(request: NextRequest) {
         if (!outboundAgent) {
           const { data: active } = await supabaseAdmin
             .from("agents")
-            .select("id, agent_configs(handoff_messages, auto_pause_on_human_message)")
+            .select("id, agent_configs(handoff_messages, auto_pause_on_human_message, handoff_policy)")
             .eq("location_id", locationId)
             .eq("status", "active")
             .in("type", ["sales_agent", "recruitment_agent", "custom_agent"]);
@@ -443,7 +443,10 @@ export async function POST(request: NextRequest) {
             ? outboundAgent.agent_configs[0]
             : outboundAgent.agent_configs;
 
-          const autoPauseEnabled = outboundConfig?.auto_pause_on_human_message === true;
+          // H154: quando a pausa passa sozinha, quem espera é o turno do lead (F52), que mede o tempo
+          // na hora. Gravar pausa aqui a deixaria definitiva. As "mensagens que pausam o bot" valem.
+          const autoPauseEnabled =
+            outboundConfig?.auto_pause_on_human_message === true && esperaDepoisDaEquipeMin(outboundConfig) === null;
           const handoffMessages = (outboundConfig?.handoff_messages || []) as {
             id: string; label: string; text: string; auto_deactivate: boolean;
           }[];

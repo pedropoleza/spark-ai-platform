@@ -249,6 +249,10 @@ export function makeSeed(c: Record<string, any>): Editable {
       ...(typeof (c.handoff_policy as Record<string, unknown> | null)?.notify_rep_on_llm_handoff === "boolean"
         ? { notify_rep_on_llm_handoff: (c.handoff_policy as { notify_rep_on_llm_handoff: boolean }).notify_rep_on_llm_handoff }
         : {}),
+      // H154, também sem controle no painel: salvar o agente não pode devolver a pausa definitiva.
+      ...(typeof (c.handoff_policy as Record<string, unknown> | null)?.resume_after_human_silence === "boolean"
+        ? { resume_after_human_silence: (c.handoff_policy as { resume_after_human_silence: boolean }).resume_after_human_silence }
+        : {}),
     },
   };
 }
